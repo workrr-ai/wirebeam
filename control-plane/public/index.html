@@ -32,6 +32,7 @@
             <a href="#tunnels">Tunnels</a>
             <a href="#mesh-ai">AI</a>
             <a href="#static-egress">Static IP</a>
+            <a href="#fleet-ops">Fleet Ops</a>
             <a href="/docs">Docs</a>
           </nav>
           <div class="row gap">
@@ -262,6 +263,11 @@
                     <td class="vs-wb">~10 MB Rust</td>
                     <td>~40&ndash;80 MB Go</td>
                   </tr>
+                  <tr>
+                    <td><strong>Bulk management &amp; provisioning</strong></td>
+                    <td class="vs-wb">Bulk ops (Free) + CSV, MDM &amp; 8-target IaC (Fleet)</td>
+                    <td>Manual or Enterprise-only</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -288,6 +294,7 @@
                 <li>Unlimited exit nodes &amp; Scoped Static IP Egress</li>
                 <li>5 GB/mo hard-capped relay &amp; tunnel data (direct P2P is 0 GB)</li>
                 <li>Visual ACLs, Default-Deny Zero-Trust &amp; BeamDNS</li>
+                <li><strong>Bulk Device Management &amp; Exports</strong> (multi-select approve, revoke, tag, renew keys &amp; delete; CSV, JSON &amp; SSH Config export)</li>
               </ul>
               <button class="btn full" data-open-auth="start">Start free</button>
             </div>
@@ -314,8 +321,8 @@
               <div class="price-plus-lead">Everything in Hosted Pro, plus:</div>
               <ul class="price-list">
                 <li><strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5&times; Pro)</li>
-                <li><strong>Device Quarantine &amp; Auto-Hygiene</strong> (isolate compromised nodes, stale/ephemeral auto-prune, min client version)</li>
-                <li><strong>IPAM &amp; Enrollment Profiles</strong> (IP pools, static reservations, CSV pre-provisioning, 8-target deploy snippets)</li>
+                <li><strong>Bulk Provisioning &amp; IPAM</strong> (CSV bulk pre-provisioning, reusable enrollment profiles, IP pools &amp; static reservations, 8-target deploy snippets for Shell, Cloud-Init, Docker, K8s, Ansible, Terraform, macOS &amp; Windows MDM)</li>
+                <li><strong>Bulk Fleet Management &amp; Auto-Hygiene</strong> (bulk quarantine/unquarantine, isolate compromised nodes, stale/ephemeral auto-prune &amp; min client version policy)</li>
                 <li><strong>IaC &amp; GitOps Sync</strong> (Ansible &amp; Terraform inventory exports, JSON config export/import)</li>
                 <li><strong>Scoped API Tokens &amp; Signed Webhooks</strong> (<code>wb_api_...</code> tokens &amp; HMAC-SHA256 <code>whsec_...</code> webhooks)</li>
                 <li><strong>Org-Enforced OIDC SSO</strong> (Google Workspace, Microsoft Entra ID, Okta &amp; Custom OIDC)</li>
@@ -330,7 +337,7 @@
                 <strong style="font-size:1.05rem;">Self-Hosted Core (MIT) &mdash; $0 forever</strong>
                 <span class="badge ok">Open-source core</span>
               </div>
-              <span class="muted">Deploy the MIT control plane to your own Cloudflare account in 1 command. Unlimited users, devices, P2P WireGuard, BeamDNS, ACLs, Static Egress &amp; HTTPS Tunnels. Cloud Pro features (App Gate, Wirebeam AI, Custom Domains, BYOC &amp; Reports) are exclusive to Wirebeam Cloud.</span>
+              <span class="muted">Deploy the MIT control plane to your own Cloudflare account in 1 command. Unlimited users, devices, P2P WireGuard, BeamDNS, ACLs, Bulk Device Management, Static Egress &amp; HTTPS Tunnels. Cloud Pro features (App Gate, Wirebeam AI, Custom Domains, BYOC &amp; Reports) are exclusive to Wirebeam Cloud.</span>
             </div>
             <a class="btn" href="/docs#self-host">Self-host in 1 click</a>
           </div>
@@ -387,7 +394,7 @@
         <section id="extras" class="section">
           <div class="section-head">
             <span class="eyebrow">Feature Deep Dives</span>
-            <h2>How the four superpowers work.</h2>
+            <h2>How the superpowers work.</h2>
             <p class="muted">Built straight into your ~10 MB WireGuard daemon&mdash;no extra subscriptions, no API keys on disk, no router setup.</p>
           </div>
 
@@ -490,6 +497,32 @@
                   <span class="badge ok">Free (cost of your VPS)</span>
                 </div>
                 <div><a class="btn ghost sm" href="/docs#static-egress">Static IP docs &rarr;</a></div>
+              </div>
+            </div>
+
+            <!-- 5. Bulk Management & Fleet Provisioning -->
+            <div id="fleet-ops" class="sexy-row">
+              <div class="stack gap-lg">
+                <span class="eyebrow">Bulk Management &amp; Provisioning &middot; Free Core &amp; Fleet Ops</span>
+                <h3>Provision hundreds of nodes. Manage your fleet in bulk.</h3>
+                <p class="muted">Select devices in the console to bulk <strong>approve, revoke, tag, renew keys, or delete</strong>&mdash;and export CSV, JSON, or SSH Config inventories free for everyone. Upgrade to <strong>Hosted Fleet Ops ($99/mo flat)</strong> for <strong>CSV bulk pre-provisioning</strong>, IPAM pools &amp; static reservations, enrollment profiles with <strong>8-target deploy snippets</strong> (Shell, Cloud-Init, Docker, K8s, Ansible, Terraform, macOS &amp; Windows MDM), bulk quarantine, auto-hygiene, and GitOps sync.</p>
+                <div class="sexy-pills">
+                  <span class="badge ok">Bulk actions &amp; exports (Free)</span>
+                  <span class="badge accent">CSV pre-provisioning &amp; IPAM (Fleet)</span>
+                  <span class="badge">8-target MDM &amp; IaC snippets</span>
+                  <span class="badge">Bulk quarantine &amp; auto-hygiene</span>
+                </div>
+                <div><a class="btn ghost sm" href="/docs#fleet">Fleet &amp; provisioning docs &rarr;</a></div>
+              </div>
+              <div class="dark-code-card">
+                <div class="term-comment"># Bulk pre-provision from CSV (IPAM + tags + static IPs)</div>
+                <div class="term-dim">hostname,tags,ipv4,owner_email</div>
+                <div>web-01,<span class="term-cyan">prod;web</span>,10.13.10.11,ops@acme.com</div>
+                <div>web-02,<span class="term-cyan">prod;web</span>,10.13.10.12,ops@acme.com</div>
+                <div class="term-spacer"></div>
+                <div class="term-comment"># Zero-touch enroll via 8-target snippets (Cloud-Init, K8s, MDM)</div>
+                <div><span class="term-prompt">$</span> wirebeam up --auth-key wb_enroll_...</div>
+                <div class="term-ok">&#10003; Fleet enrolled &middot; Ansible &amp; Terraform inventory ready</div>
               </div>
             </div>
           </div>
