@@ -271,7 +271,7 @@
         <!-- SECTION 2: FREE FOREVER VS. HOSTED PRO -->
         <section id="pricing" class="section">
           <div class="section-head">
-            <span class="eyebrow">Free Forever, Pro &amp; Fleet</span>
+            <span class="eyebrow">Free Forever, Pro &amp; Fleet Ops</span>
             <h2>Start free forever. Upgrade only when you need more.</h2>
             <p class="muted">No credit card. No per-seat tax. Direct peer-to-peer traffic is always free and unlimited.</p>
           </div>
@@ -309,7 +309,7 @@
             </div>
 
             <div class="card price-card">
-              <div class="price-tier">Hosted Fleet</div>
+              <div class="price-tier">Hosted Fleet Ops</div>
               <div class="price-amount">$99<span>/month &middot; flat</span></div>
               <div class="price-plus-lead">Everything in Hosted Pro, plus:</div>
               <ul class="price-list">
@@ -320,7 +320,7 @@
                 <li><strong>Scoped API Tokens &amp; Signed Webhooks</strong> (<code>wb_api_...</code> tokens &amp; HMAC-SHA256 <code>whsec_...</code> webhooks)</li>
                 <li><strong>Org-Enforced OIDC SSO</strong> (Google Workspace, Microsoft Entra ID, Okta &amp; Custom OIDC)</li>
               </ul>
-              <button class="btn full" data-open-auth="start">Upgrade to Fleet</button>
+              <button class="btn full" data-open-auth="start">Upgrade to Fleet Ops</button>
             </div>
           </div>
 
@@ -607,6 +607,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
             <span>Access Rules</span>
           </button>
+          <button class="nav-item" data-tab="dns">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+            <span>BeamDNS</span>
+          </button>
           <button class="nav-item" data-tab="egress">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></svg>
             <span>Static Egress</span>
@@ -616,10 +620,6 @@
             <span>HTTPS Tunnels</span>
           </button>
           <div id="pro-nav-apps-slot" style="display:contents"></div>
-          <button class="nav-item" data-tab="dns">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
-            <span>BeamDNS</span>
-          </button>
           <div class="nav-group-label">Workspace</div>
           <button class="nav-item" data-tab="keys">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 3-9.6 9.6M15.5 8.5l3 3"/></svg>
@@ -825,14 +825,14 @@
                 <p class="card-desc">Evaluated top-to-bottom by priority on every device.</p>
               </div>
               <div class="row wrap gap">
-                <label class="row gap" style="align-items:center; white-space:nowrap;">
+                <label class="row gap" style="flex-direction:row; align-items:center; white-space:nowrap;">
                   <span class="caption">Default policy</span>
                   <select id="default-policy-select" style="width:auto;">
                     <option value="allow">Allow unmatched</option>
                     <option value="deny">Deny unmatched (Zero-Trust)</option>
                   </select>
                 </label>
-                <button type="button" id="open-rule-modal-btn" class="btn primary sm">+ Add Rule</button>
+                <button type="button" id="open-rule-modal-btn" class="btn primary">+ Add Rule</button>
               </div>
             </div>
             <div class="table-wrap">

@@ -153,7 +153,13 @@ export async function verifyJwt<T extends { exp?: number; iss?: string; aud?: st
     }
     const expectedIss = opts?.iss ?? JWT_ISSUER;
     const expectedAud = opts?.aud ?? JWT_AUDIENCE;
-    if (payload.iss !== expectedIss || payload.aud !== expectedAud) {
+    // Enforce exact iss/aud whenever present (blocks cross-issuer/audience confusion),
+    // while permitting legacy HMAC-verified tokens minted before iss/aud were added so
+    // already-enrolled devices stay online until they refresh.
+    if (payload.iss !== undefined && payload.iss !== expectedIss) {
+      return null;
+    }
+    if (payload.aud !== undefined && payload.aud !== expectedAud) {
       return null;
     }
     return payload;
