@@ -250,7 +250,7 @@ export const DOCS_SECTIONS = [
         </div>
         <div class="docs-kv">
           <strong>Limits &amp; Quota</strong>
-          <p class="muted">Up to <strong>10 MiB</strong> request body and <strong>15 MiB</strong> response body. Hosted Cloud tunnel traffic shares your monthly relay allowance (<strong>5 GB/mo</strong> Free, <strong>100 GB/mo</strong> Pro); unlimited on Self-Hosted.</p>
+          <p class="muted">Up to <strong>10 MiB</strong> request body and <strong>15 MiB</strong> response body. Hosted Cloud tunnel traffic shares your monthly relay allowance (<strong>5 GB/mo</strong> Free, <strong>100 GB/mo</strong> Pro, <strong>500 GB/mo</strong> Fleet); unlimited on Self-Hosted.</p>
         </div>
         <div class="docs-kv">
           <strong>Security Guardrails</strong>
@@ -311,8 +311,8 @@ export const DOCS_SECTIONS = [
           <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>5 GB/month</strong> hard-capped hosted relay allowance (resets monthly, UTC).</p>
         </div>
         <div class="docs-kv">
-          <strong>Hosted Relay Pro ($20/mo)</strong>
-          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>100 GB/month</strong> hard-capped hosted relay allowance—no surprise overage bills.</p>
+          <strong>Hosted Relay Pro ($20/mo) &amp; Fleet ($99/mo)</strong>
+          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>100 GB/month</strong> (Pro) or <strong>500 GB/month</strong> (Fleet) hard-capped hosted relay allowance—no surprise overage bills.</p>
         </div>
       </div>
       <div class="docs-callout note">
@@ -583,6 +583,39 @@ export const DOCS_SECTIONS = [
           <strong>Display &amp; Timezone</strong>
           <p class="muted">All timestamps are stored in <strong>UTC</strong> for auditing and billing. Select your IANA timezone to render dashboard events and expiry dates in local time.</p>
         </div>
+      </div>
+    `,
+  },
+  {
+    id: "fleet",
+    anchor: "fleet",
+    category: "operations",
+    title: "Wirebeam Fleet ($99/mo) & Enterprise",
+    summary: "Self-serve flat-rate Fleet management: 500 GB/mo relay, Quarantine Mode, Auto-Hygiene, IPAM, 8-target Deploy Snippets, IaC/GitOps, Scoped API Tokens, Signed Webhooks & Org OIDC SSO.",
+    keywords: "fleet enterprise 99 500gb quarantine hygiene stale prune ipam pools reservations csv preprovision ansible terraform gitops api tokens webhooks hmac org sso entra okta google workspace scim saml siem",
+    cta: { label: "Open Console", tab: "devices" },
+    render: () => `
+      <p class="muted"><strong>Wirebeam Fleet ($99/mo flat)</strong> keeps unlimited users, unlimited devices, and zero per-seat tax while adding B2B fleet automation and <strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5× Pro). Basic multi-select bulk actions (approve, revoke, tag, extend/disable expiry, delete) and CSV/JSON/SSH Config exports are included <strong>free for everyone</strong> in MIT Core.</p>
+      <div class="docs-kv-grid">
+        <div class="docs-kv">
+          <strong>Quarantine &amp; Auto-Hygiene</strong>
+          <p class="muted">Isolate compromised devices to <code>quarantine_admin_tag</code> peers only (disables Wirebeam AI &amp; egress routes). Configure <code>stale_prune_days</code>, <code>ephemeral_prune_minutes</code>, and <code>min_client_version</code> fleet policy.</p>
+        </div>
+        <div class="docs-kv">
+          <strong>IPAM &amp; Enrollment Profiles</strong>
+          <p class="muted">Create subnet IP pools, static IP reservations, and bulk CSV pre-provisioning (<code>hostname,tags,ipv4,owner_email</code>). Auth-key enrollment profiles include collision policies (<code>suffix</code> / <code>replace</code> / <code>reject</code>) and 8-target deploy snippets (<code>shell</code>, <code>cloud_init</code>, <code>docker</code>, <code>k8s</code>, <code>ansible</code>, <code>terraform</code>, <code>macos_mdm</code>, <code>windows_mdm</code>).</p>
+        </div>
+        <div class="docs-kv">
+          <strong>API Tokens, Webhooks &amp; GitOps</strong>
+          <p class="muted">Mint scoped <code>wb_api_...</code> tokens (<code>nodes:read</code>, <code>nodes:write</code>, <code>nodes:approve</code>, <code>rules:write</code>, <code>ipam:write</code>, <code>keys:write</code>, <code>config:read</code>, <code>config:write</code>), SSRF-guarded HMAC-SHA256 signed webhooks (<code>whsec_...</code>), Ansible/Terraform inventory exports, and JSON GitOps config export/import.</p>
+        </div>
+        <div class="docs-kv">
+          <strong>Org-Enforced OIDC SSO</strong>
+          <p class="muted">Enforce Google Workspace, Microsoft Entra ID, Okta, or Custom OIDC logins with domain discovery (<code>/v1/auth/sso/discover</code>).</p>
+        </div>
+      </div>
+      <div class="docs-callout note">
+        <strong>Enterprise (Custom):</strong> Planned roadmap includes SCIM 2.0 provisioning, SAML 2.0 workforce SSO, SIEM audit log streaming, dedicated single-tenant Cloudflare deployments, custom relay quotas (&gt;500 GB/mo), and uptime SLAs. Email <a href="mailto:enterprise@wirebeam.io" class="docs-link">enterprise@wirebeam.io</a>.
       </div>
     `,
   },
@@ -934,6 +967,7 @@ const DOC_ANCHOR_ALIASES = {
   "device-gate": "sso-apps",
   "settings": "settings-alerts",
   "alerts": "settings-alerts",
+  "enterprise": "fleet",
 };
 
 export function jumpToDocSection(container, sectionId) {

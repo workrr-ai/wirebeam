@@ -271,12 +271,12 @@
         <!-- SECTION 2: FREE FOREVER VS. HOSTED PRO -->
         <section id="pricing" class="section">
           <div class="section-head">
-            <span class="eyebrow">Free Forever &amp; Pro</span>
+            <span class="eyebrow">Free Forever, Pro &amp; Fleet</span>
             <h2>Start free forever. Upgrade only when you need more.</h2>
             <p class="muted">No credit card. No per-seat tax. Direct peer-to-peer traffic is always free and unlimited.</p>
           </div>
 
-          <div class="pricing-grid-2">
+          <div class="pricing-grid">
             <div class="card price-card">
               <div class="price-tier">Free Forever</div>
               <div class="price-amount">$0<span>/month &middot; no card</span></div>
@@ -293,7 +293,7 @@
             </div>
 
             <div class="card price-card featured">
-              <div class="featured-pill">No seat tax</div>
+              <div class="featured-pill">Most popular &middot; No seat tax</div>
               <div class="price-tier">Hosted Pro</div>
               <div class="price-amount">$20<span>/month &middot; flat</span></div>
               <div class="price-plus-lead">Everything in Free Forever, plus:</div>
@@ -306,6 +306,21 @@
                 <li><strong>Pro Reports, Audit Logs &amp; CSV/JSON Exports</strong> (per-device relay &amp; AI spend breakdowns)</li>
               </ul>
               <button class="btn accent full" data-open-auth="start">Upgrade to Pro</button>
+            </div>
+
+            <div class="card price-card">
+              <div class="price-tier">Hosted Fleet</div>
+              <div class="price-amount">$99<span>/month &middot; flat</span></div>
+              <div class="price-plus-lead">Everything in Hosted Pro, plus:</div>
+              <ul class="price-list">
+                <li><strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5&times; Pro)</li>
+                <li><strong>Device Quarantine &amp; Auto-Hygiene</strong> (isolate compromised nodes, stale/ephemeral auto-prune, min client version)</li>
+                <li><strong>IPAM &amp; Enrollment Profiles</strong> (IP pools, static reservations, CSV pre-provisioning, 8-target deploy snippets)</li>
+                <li><strong>IaC &amp; GitOps Sync</strong> (Ansible &amp; Terraform inventory exports, JSON config export/import)</li>
+                <li><strong>Scoped API Tokens &amp; Signed Webhooks</strong> (<code>wb_api_...</code> tokens &amp; HMAC-SHA256 <code>whsec_...</code> webhooks)</li>
+                <li><strong>Org-Enforced OIDC SSO</strong> (Google Workspace, Microsoft Entra ID, Okta &amp; Custom OIDC)</li>
+              </ul>
+              <button class="btn full" data-open-auth="start">Upgrade to Fleet</button>
             </div>
           </div>
 

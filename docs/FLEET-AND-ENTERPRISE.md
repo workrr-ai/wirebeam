@@ -11,7 +11,7 @@ Wirebeam keeps **unlimited users, unlimited devices, and zero per-seat tax** acr
 | **Self-Hosted (MIT)** | `selfhosted` | **$0 forever** | Own TURN | Public `wirebeam/control-plane` |
 | **Hosted Free** | `free` | **$0/mo** | 5 GB/mo | Core + `wirebeam-cloud` |
 | **Hosted Relay Pro** | `paid` | **$20/mo flat** | 100 GB/mo | Core + `wirebeam-cloud` |
-| **Hosted Fleet** | `fleet` | **$99–$149/mo flat** *(self-serve)* | 500 GB/mo | Core + `wirebeam-cloud` (`upgrade_required: "fleet"`) |
+| **Hosted Fleet** | `fleet` | **$99/mo flat** *(self-serve)* | 500 GB/mo | Core + `wirebeam-cloud` (`upgrade_required: "fleet"`) |
 | **Enterprise** | `enterprise` | **Custom** | Custom | Core + `wirebeam-cloud` |
 
 > **Compatibility note:** Existing Pro subscriptions remain `tier = 'paid'` in D1 and Stripe. Access checks use `hasFleetAccess(tier)` (`fleet` / `enterprise`) and `isPaidTier(tier)` (`paid` / `fleet` / `enterprise`).

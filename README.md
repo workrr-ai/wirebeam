@@ -28,26 +28,27 @@ A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual r
 
 **Unlimited users, unlimited devices, unlimited direct P2P WireGuard, zero per-seat tax, and hard-capped relay data only.**
 
-| | Self-Hosted (MIT) | Hosted Free | Hosted Relay Pro | Enterprise |
-| :--- | :--- | :--- | :--- | :--- |
-| **Price** | **$0 forever** | **$0/mo** *(no card)* | **$20/mo flat** *(data only — no seat tax)* | **Custom** |
-| **Users** | Unlimited | Unlimited | Unlimited | Unlimited |
-| **Devices** | Unlimited | Unlimited | Unlimited | Unlimited |
-| **Direct WireGuard P2P** | Unlimited | Unlimited | Unlimited | Unlimited |
-| **Exit Nodes** | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* |
-| **Static Egress & Scoped CIDR Routes** | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included + custom |
-| **Wirebeam AI** | — *(Wirebeam Cloud Pro)* | — | Opt-in, 65 models (credits or BYOC Cloudflare) | Custom policies & limits |
-| **HTTPS Tunnels** | Included *(your Worker's `TUNNEL_BASE_DOMAINS`)* | `*.wirebeam.app` / `.dev` (shares 5 GB cap) | `*.wirebeam.app` / `.dev` | Custom domains & quotas |
-| **Custom Tunnel Domains & BYO Cloudflare (BYOC)** | — *(Wirebeam Cloud Pro)* | — | Included (`app.yourdomain.com` + auto DNS, $0 AI fee) | Custom domains & quotas |
-| **SSO Apps (OIDC & Device Gate)** | — *(Wirebeam Cloud Pro)* | — | Included (`ES256`, PKCE `S256`, App Gate) | Custom claims & SLA |
-| **Reports, Audit Logs & Exports** | Audit Log API included (`GET /v1/networks/:id/audit-logs`, Owner/Admin); Pro reports/exports exclusive to Cloud Pro | Basic summary *(via Cloud)* | Full Pro reports, audit logs & CSV/JSON exports | Custom audit & SLA |
-| **Alerts & Notifications** | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Custom routing |
-| **Hosted Relay Fallback (TURN)** | Optional own Cloudflare TURN keys | **5 GB/mo** hard-capped | **100 GB/mo** hard-capped | Custom relay quotas |
-| **Networks & Approval** | Unlimited self-hosted | 1 network + device approval | Managed networks + device approval | Custom |
-| **Access Rules (ACLs)** | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Custom policy + audit |
-| **Key Expiry & Management** | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | Enterprise roadmap / custom contract *(upstream SSO/SAML, SCIM, dedicated SLA)* |
-| **Hosting & Management** | 1-click Cloudflare Workers (MIT Core) | Wirebeam Cloud | Wirebeam Cloud | Dedicated SLA |
-| **Get Started** | [Self-host in 1 click](#1-click-self-hosting-on-cloudflare-free-forever) | [Start free](https://wirebeam.io) | [Upgrade to Pro](https://wirebeam.io/#pricing) | [enterprise@wirebeam.io](mailto:enterprise@wirebeam.io) |
+| | Self-Hosted (MIT) | Hosted Free | Hosted Relay Pro | Hosted Fleet | Enterprise |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Price** | **$0 forever** | **$0/mo** *(no card)* | **$20/mo flat** *(no seat tax)* | **$99/mo flat** *(self-serve)* | **Custom** |
+| **Users** | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+| **Devices** | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+| **Direct WireGuard P2P** | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+| **Exit Nodes** | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* |
+| **Static Egress & Scoped CIDR Routes** | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included + custom |
+| **Wirebeam AI** | — *(Wirebeam Cloud Pro+)* | — | Opt-in, 65 models (credits or BYOC) | Opt-in, 65 models (credits or BYOC) | Custom policies & limits |
+| **HTTPS Tunnels** | Included *(your `TUNNEL_BASE_DOMAINS`)* | `*.wirebeam.app` / `.dev` (5 GB cap) | `*.wirebeam.app` / `.dev` | `*.wirebeam.app` / `.dev` | Custom domains & quotas |
+| **Custom Tunnel Domains & BYO Cloudflare (BYOC)** | — *(Wirebeam Cloud Pro+)* | — | Included (`app.yourdomain.com`, $0 AI fee) | Included (`app.yourdomain.com`, $0 AI fee) | Custom domains & quotas |
+| **SSO Apps (OIDC & Device Gate)** | — *(Wirebeam Cloud Pro+)* | — | Included (`ES256`, PKCE `S256`, App Gate) | Included + Org OIDC SSO | Custom claims & SLA |
+| **Fleet Automation (IPAM, Quarantine, GitOps, API)** | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | **Full Fleet** (IPAM, Quarantine, Hygiene, IaC, API Tokens, Webhooks, Org SSO) | Full + SCIM/SAML/SIEM |
+| **Reports, Audit Logs & Exports** | Audit Log API included (`GET /v1/networks/:id/audit-logs`, Owner/Admin); Pro reports/exports exclusive to Cloud Pro+ | Basic summary *(via Cloud)* | Full Pro reports, audit logs & CSV/JSON | Full Pro reports, audit logs & CSV/JSON | Custom audit & SLA |
+| **Alerts & Notifications** | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON + HMAC | Custom routing |
+| **Hosted Relay Fallback (TURN)** | Optional own Cloudflare TURN keys | **5 GB/mo** hard-capped | **100 GB/mo** hard-capped | **500 GB/mo** hard-capped | Custom relay quotas |
+| **Networks & Approval** | Unlimited self-hosted | 1 network + device approval | Managed networks + device approval | Managed networks + IPAM profiles | Custom |
+| **Access Rules (ACLs)** | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual + GitOps JSON sync | Custom policy + audit |
+| **Key Expiry & Management** | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + auto-hygiene pruning | Enterprise roadmap / custom contract *(upstream SSO/SAML, SCIM, dedicated SLA)* |
+| **Hosting & Management** | 1-click Cloudflare Workers (MIT Core) | Wirebeam Cloud | Wirebeam Cloud | Wirebeam Cloud | Dedicated SLA |
+| **Get Started** | [Self-host in 1 click](#1-click-self-hosting-on-cloudflare-free-forever) | [Start free](https://wirebeam.io) | [Upgrade to Pro](https://wirebeam.io/#pricing) | [Upgrade to Fleet](https://wirebeam.io/#pricing) | [enterprise@wirebeam.io](mailto:enterprise@wirebeam.io) |
 
 > **Direct peer-to-peer WireGuard traffic is always unlimited** on every tier—including Hosted Free and Self-Hosted. Love Wirebeam? [Support open-source development on GitHub Sponsors](https://github.com/sponsors/workrr-ai).
 
@@ -248,6 +249,19 @@ See **[`docs/SSO-APPS.md`](docs/SSO-APPS.md)** for endpoints, claims, and polici
 
 ---
 
+## Wirebeam Fleet ($99/mo Flat)
+
+Self-serve B2B fleet management with **unlimited users, unlimited devices, zero per-seat tax**, and **500 GB/mo** hard-capped relay & tunnel data (5× Pro):
+
+- **Device Quarantine & Auto-Hygiene:** Isolate compromised nodes to admin peers only, auto-prune stale/ephemeral devices, and set minimum client versions.
+- **IPAM & Enrollment Profiles:** Subnet IP pools, static reservations, CSV pre-provisioning, collision policies, and 8-target deploy snippets (`shell`, `cloud_init`, `docker`, `k8s`, `ansible`, `terraform`, `macos_mdm`, `windows_mdm`).
+- **IaC, GitOps, Scoped API Tokens & Signed Webhooks:** Ansible/Terraform inventory exports, JSON GitOps config export/import, scoped `wb_api_...` tokens, and HMAC-SHA256 `whsec_...` webhooks.
+- **Org-Enforced OIDC SSO:** Google Workspace, Microsoft Entra ID, Okta, and Custom OIDC with domain discovery.
+
+Basic multi-select bulk actions and CSV/JSON/SSH Config exports are included **free for everyone** in MIT Core. See **[`docs/FLEET-AND-ENTERPRISE.md`](docs/FLEET-AND-ENTERPRISE.md)** for the full endpoint matrix and Enterprise roadmap.
+
+---
+
 ## 1-Click Self-Hosting on Cloudflare (Free Forever)
 
 Deploy the clean standard homelab control plane (MIT licensed, unlimited devices & users, zero AI/billing bloat) to your own Cloudflare account in **one command**:
@@ -408,7 +422,7 @@ wirebeam/
 │   └── android/               # Native Kotlin Jetpack Compose app + VpnService (not yet distributed)
 ├── packaging/                 # install.sh, install.ps1, systemd, launchd, Homebrew, winget, Dockerfile, mobile
 ├── scripts/                   # self-host.sh, e2e-mesh.sh & sync-docs-to-ava.mjs (Ava AI KB sync)
-├── docs/                      # Installation, Self-Hosting, AGENT-SELF-HOST, Compiling, Wirebeam AI, Tunnels, SSO Apps, Settings/Alerts, Static Egress, Mobile & Security guides
+├── docs/                      # Installation, Self-Hosting, AGENT-SELF-HOST, Compiling, Wirebeam AI, Tunnels, SSO Apps, Settings/Alerts, Fleet & Enterprise, Static Egress, Mobile & Security guides
 └── .github/workflows/         # Multi-OS CI, E2E mesh, security checks, signed releases & Ava KB sync
 ```
 
