@@ -1283,6 +1283,66 @@ $("#copy-cli-btn")?.addEventListener("click", async () => {
   render(numEl?.value || 25);
 })();
 
+// Marketing landing page: interactive superpower tabs + hash sync + copy buttons
+(function initLandingFeatures() {
+  const tabBtns = $$("[data-feature-tab]");
+  const panels = $$("[data-feature-panel]");
+  const hashToTab = {
+    mesh: "mesh",
+    tunnels: "tunnels",
+    "app-gate": "app-gate",
+    "mesh-ai": "mesh-ai",
+    "static-egress": "fleet-ops",
+    "fleet-ops": "fleet-ops",
+  };
+
+  function activateTab(tabId, shouldScroll = false) {
+    if (!tabId || !tabBtns.length) return;
+    tabBtns.forEach((b) => {
+      const active = b.dataset.featureTab === tabId;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    panels.forEach((p) => {
+      p.classList.toggle("hidden", p.dataset.featurePanel !== tabId);
+    });
+    if (shouldScroll) {
+      $("#features")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  tabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.featureTab, false));
+  });
+
+  function syncFromHash(shouldScroll) {
+    const key = String(location.hash || "").replace(/^#/, "");
+    const mapped = hashToTab[key];
+    if (mapped) activateTab(mapped, shouldScroll);
+  }
+  window.addEventListener("hashchange", () => syncFromHash(true));
+  syncFromHash(false);
+
+  $$("[data-copy-text]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const text = btn.getAttribute("data-copy-text") || "";
+      if (!text) return;
+      const orig = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove("copied");
+        }, 1800);
+      } catch {
+        btn.textContent = orig;
+      }
+    });
+  });
+})();
+
 $("#goto-keys-btn")?.addEventListener("click", () => switchTab("keys"));
 
 $("#auth-form").addEventListener("submit", async (e) => {

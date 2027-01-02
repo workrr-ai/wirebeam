@@ -26,13 +26,10 @@
             <span>Wirebeam</span>
           </a>
           <nav class="nav-links">
-            <a href="#mesh">Mesh</a>
+            <a href="#features">Features</a>
+            <a href="#compare">Compare</a>
             <a href="#pricing">Pricing</a>
-            <a href="#app-gate">App Gate</a>
-            <a href="#tunnels">Tunnels</a>
-            <a href="#mesh-ai">AI</a>
-            <a href="#static-egress">Static IP</a>
-            <a href="#fleet-ops">Fleet Ops</a>
+            <a href="#migrate">Migrate</a>
             <a href="/docs">Docs</a>
           </nav>
           <div class="row gap">
@@ -48,20 +45,21 @@
       </header>
 
       <main id="top">
-        <!-- HERO: Mesh First, Clean & Iconic -->
+        <!-- HERO: Sharp pain hook, 4-stat proof strip, iconic mesh visual -->
         <section class="hero">
+          <div class="hero-badge">MIT Open Source &middot; ~10 MB Rust &middot; Unlimited Users Free</div>
           <h1 class="hero-title">
-            Next-generation free mesh<br />
-            <span class="beam-text">with superpowers.</span>
+            WireGuard mesh<br />
+            <span class="beam-text">without the per-seat tax.</span>
           </h1>
           <p class="hero-sub">
-            The evolution of WireGuard mesh: a ~10 MB MIT open-source Rust client across all 5 platforms,
-            free for unlimited users and devices&mdash;with App Gate VPN login, HTTPS tunnels, zero-key AI, and static egress IPs.
+            Connect unlimited users and devices in 60 seconds&mdash;with built-in HTTPS tunnels, App Gate VPN login, zero-key AI, and 1-click Tailscale migration.
           </p>
 
           <div class="hero-cta">
-            <button class="btn primary lg" data-open-auth="start">Start free</button>
-            <a class="btn lg" href="/releases/Wirebeam-aarch64-apple-darwin.dmg">Download for macOS</a>
+            <button class="btn primary lg" data-open-auth="start">Start free &mdash; $0 forever</button>
+            <a class="btn lg" href="#migrate">Migrate from Tailscale</a>
+            <a class="btn ghost lg" href="/releases/Wirebeam-aarch64-apple-darwin.dmg">Download macOS</a>
           </div>
           <div style="margin-bottom:24px;">
             <button class="cli-pill" id="copy-cli-btn" title="Copy install command">
@@ -69,6 +67,13 @@
               <code>curl -fsSL https://wirebeam.io/install.sh | sh</code>
               <span class="copy-hint" id="copy-cli-hint">Copy</span>
             </button>
+          </div>
+
+          <div class="hero-metrics" aria-label="Wirebeam key metrics">
+            <div><strong>$0 / user</strong><span>Unlimited users &amp; devices</span></div>
+            <div><strong>~10 MB</strong><span>Native Rust client (5 platforms)</span></div>
+            <div><strong>60 sec</strong><span>Zero-downtime Tailscale cutover</span></div>
+            <div><strong>1-Click</strong><span>MIT Cloudflare self-host</span></div>
           </div>
 
           <div class="hero-diagram" role="region" aria-label="Wirebeam mesh core connected to HTTPS tunnels, Wirebeam AI, and Static IP Egress">
@@ -83,7 +88,6 @@
             </div>
 
             <div class="diagram-canvas">
-              <!-- Upper Band: Devices -> Mesh Core -->
               <div class="diagram-mesh-row">
                 <div class="diagram-devices">
                   <div class="diagram-dev-chip">
@@ -118,7 +122,6 @@
                 </div>
               </div>
 
-              <!-- 4-Branch SVG Connector -->
               <div class="diagram-connectors" aria-hidden="true">
                 <svg viewBox="0 0 900 44" fill="none" preserveAspectRatio="none">
                   <path d="M450 0V18" stroke="rgba(148,163,184,0.45)" stroke-width="1.5"/>
@@ -133,7 +136,6 @@
                 </svg>
               </div>
 
-              <!-- Lower Band: 4 Superpowers -->
               <div class="diagram-powers">
                 <div class="diagram-power-card power-gate">
                   <div class="diagram-power-head">
@@ -179,50 +181,195 @@
           </div>
         </section>
 
-        <!-- SECTION 1: BETTER THAN LEGACY MESH VPNS -->
-        <section id="mesh" class="section">
+        <!-- SECTION 1: INTERACTIVE TABBED SUPERPOWERS -->
+        <section id="features" class="section">
+          <span id="mesh" aria-hidden="true"></span>
+          <span id="tunnels" aria-hidden="true"></span>
+          <span id="app-gate" aria-hidden="true"></span>
+          <span id="mesh-ai" aria-hidden="true"></span>
+          <span id="static-egress" aria-hidden="true"></span>
+          <span id="fleet-ops" aria-hidden="true"></span>
+          <span id="extras" aria-hidden="true"></span>
+
           <div class="section-head">
-            <span class="eyebrow">The Evolution of WireGuard Mesh</span>
-            <h2>Better at the mesh game. Before the superpowers even start.</h2>
-            <p class="muted">Rebuilt from scratch in Rust and Cloudflare Workers&mdash;faster, lighter, zero HuJSON, and free for unlimited users.</p>
+            <span class="eyebrow">One ~10 MB Binary</span>
+            <h2>Everything your mesh needs&mdash;without 5 subscriptions.</h2>
+            <p class="muted">Click a capability to see how it works straight inside your WireGuard daemon.</p>
           </div>
 
-          <div class="evo-grid">
-            <article class="card evo-card">
-              <div class="evo-stat-row">
-                <span class="evo-win">~10 MB Rust</span>
-                <span class="evo-vs">vs. ~60 MB Go</span>
+          <div class="feature-tabs">
+            <div class="feature-tab-bar" role="tablist" aria-label="Wirebeam capabilities">
+              <button type="button" class="feature-tab-btn active" role="tab" aria-selected="true" data-feature-tab="mesh">Mesh &amp; Visual ACLs</button>
+              <button type="button" class="feature-tab-btn" role="tab" aria-selected="false" data-feature-tab="tunnels">HTTPS Tunnels</button>
+              <button type="button" class="feature-tab-btn" role="tab" aria-selected="false" data-feature-tab="app-gate">App Gate</button>
+              <button type="button" class="feature-tab-btn" role="tab" aria-selected="false" data-feature-tab="mesh-ai">Zero-Key AI</button>
+              <button type="button" class="feature-tab-btn" role="tab" aria-selected="false" data-feature-tab="fleet-ops">Static IP &amp; Fleet Ops</button>
+            </div>
+
+            <!-- Panel 1: Mesh & Visual ACLs -->
+            <div class="feature-panel" role="tabpanel" data-feature-panel="mesh">
+              <div class="stack gap-lg">
+                <span class="eyebrow">WireGuard Mesh Core &middot; Free Forever</span>
+                <h3>Zero-Trust WireGuard without editing HuJSON.</h3>
+                <p class="muted">A tiny ~10 MB MIT Rust client built on <code>boringtun</code> across macOS, Linux, Windows, iOS &amp; Android. Coexists alongside Tailscale on <code>10.13.0.0/16</code> so you can switch at your own pace.</p>
+                <ul class="feature-bullets">
+                  <li>Unlimited users, devices, and direct P2P WireGuard traffic</li>
+                  <li>Point-and-click tag rules, stateful conntrack, and 1-click Default-Deny</li>
+                  <li>Private BeamDNS hostnames with zero router or firewall setup</li>
+                </ul>
+                <div class="row gap" style="flex-wrap:wrap;">
+                  <a class="btn ghost sm" href="/docs#access-rules">Access Rules docs &rarr;</a>
+                  <a class="btn sm" href="#migrate">Migrate from Tailscale</a>
+                </div>
               </div>
-              <h3>Ultra-light client on all 5 platforms.</h3>
-              <p>Runs on macOS, Linux, Windows, iOS &amp; Android&mdash;and coexists cleanly alongside other VPNs (<code>10.13.0.0/16</code>).</p>
-            </article>
-            <article class="card evo-card">
-              <div class="evo-stat-row">
-                <span class="evo-win">$0 / mo</span>
-                <span class="evo-vs">vs. $8/user/mo</span>
+              <div class="dark-code-card">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">Quick install &amp; verify</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="curl -fsSL https://wirebeam.io/install.sh | sh && wirebeam up">Copy</button>
+                </div>
+                <div class="term-comment"># Install the ~10 MB Rust client on macOS / Linux</div>
+                <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/install.sh | sh</div>
+                <div><span class="term-prompt">$</span> wirebeam up</div>
+                <div class="term-ok">&#10003; Connected &middot; 10.13.0.0/16 &middot; Direct P2P (0 GB relay)</div>
+                <div class="term-spacer"></div>
+                <div class="term-comment"># Check synced ACL rules &amp; peer latency</div>
+                <div><span class="term-prompt">$</span> wirebeam rules &amp;&amp; wirebeam status</div>
               </div>
-              <h3>Unlimited users, devices &amp; direct P2P.</h3>
-              <p>No per-seat tax, ever. Direct WireGuard traffic never touches our servers.</p>
-            </article>
-            <article class="card evo-card">
-              <div class="evo-stat-row">
-                <span class="evo-win">Visual ACLs</span>
-                <span class="evo-vs">vs. HuJSON files</span>
+            </div>
+
+            <!-- Panel 2: HTTPS Tunnels -->
+            <div class="feature-panel hidden" role="tabpanel" data-feature-panel="tunnels">
+              <div class="stack gap-lg">
+                <span class="eyebrow">HTTPS Tunnels &middot; Free &amp; Pro</span>
+                <h3>Share localhost with one link. Private by default.</h3>
+                <p class="muted">Turn any local port into a Cloudflare-edge HTTPS URL on <code>*.wirebeam.app</code> or <code>*.wirebeam.dev</code>. Keep staging private to your team, pass <code>--public</code> for webhooks, or attach custom domains on Pro.</p>
+                <ul class="feature-bullets">
+                  <li>Private to authenticated network members with zero auth code</li>
+                  <li>One-flag <code>--public</code> links for Stripe webhooks &amp; client demos</li>
+                  <li>Custom domains (<code>app.yourdomain.com</code>) &amp; BYO Cloudflare on Pro</li>
+                </ul>
+                <div class="row gap" style="flex-wrap:wrap;">
+                  <a class="btn ghost sm" href="/docs#tunnels">Tunnel docs &rarr;</a>
+                  <a class="btn sm" href="/vs/ngrok">Compare vs ngrok</a>
+                </div>
               </div>
-              <h3>Zero-Trust without editing JSON.</h3>
-              <p>Point-and-click tag rules, stateful conntrack, and 1-click Default-Deny.</p>
-            </article>
-            <article class="card evo-card">
-              <div class="evo-stat-row">
-                <span class="evo-win">1-Click MIT</span>
-                <span class="evo-vs">vs. VPS control server</span>
+              <div class="dark-code-card">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">HTTPS edge tunnels</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="wirebeam share 3000 --slug app">Copy</button>
+                </div>
+                <div class="term-comment"># Private link (team sign-in required)</div>
+                <div><span class="term-prompt">$</span> wirebeam share 3000 --slug app</div>
+                <div class="term-ok">&#10003; <span class="term-cyan">https://app-myteam.wirebeam.app</span> (private)</div>
+                <div class="term-spacer"></div>
+                <div class="term-comment"># Public webhook or client demo</div>
+                <div><span class="term-prompt">$</span> wirebeam share 8080 --slug demo --domain wirebeam.dev --public</div>
+                <div class="term-ok">&#10003; <span class="term-cyan">https://demo-myteam.wirebeam.dev</span> (public)</div>
               </div>
-              <h3>Self-host free on Cloudflare.</h3>
-              <p>One command deploys the entire control plane to your own Cloudflare account&mdash;zero servers to babysit.</p>
-            </article>
+            </div>
+
+            <!-- Panel 3: App Gate -->
+            <div class="feature-panel hidden" role="tabpanel" data-feature-panel="app-gate">
+              <div class="stack gap-lg">
+                <span class="eyebrow">App Gate &middot; Hosted Pro ($20/mo flat)</span>
+                <h3>Lock Cloudflare Workers &amp; web apps behind your live VPN.</h3>
+                <p class="muted">Drop 10 lines of standard OIDC in front of any Cloudflare Worker or web app with zero DNS changes. Your local daemon attests a live, approved device (<code>wb_device_gate: true</code>) and tags automatically.</p>
+                <ul class="feature-bullets">
+                  <li>Works with Chrome, Safari &amp; Firefox via loopback attestation</li>
+                  <li>Keep your app's own login or use Full SSO (incl. <code>@username</code>)</li>
+                  <li>Branded <strong>VPN Required</strong> page auto-unlocks when connected</li>
+                </ul>
+                <div><a class="btn ghost sm" href="/docs#sso-apps">App Gate docs &rarr;</a></div>
+              </div>
+              <div class="dark-code-card">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">Cloudflare Worker snippet</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="const session = await verifyWirebeamCookie(req, env.WB_JWKS_URL); if (!session?.wb_device_gate) return Response.redirect(wirebeamAuthorizeUrl(env, req.url), 302);">Copy</button>
+                </div>
+                <div class="term-comment">// Drop in front of any Cloudflare Worker &mdash; zero DNS changes</div>
+                <div><span class="term-indigo">export default</span> {</div>
+                <div>&nbsp;&nbsp;<span class="term-indigo">async</span> fetch(req: Request, env: Env) {</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">const</span> session = <span class="term-indigo">await</span> verifyWirebeamCookie(req, env.WB_JWKS_URL);</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">if</span> (!session?.wb_device_gate) {</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">return</span> Response.redirect(wirebeamAuthorizeUrl(env, req.url), <span class="term-cyan">302</span>);</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;}</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-ok">// Live VPN + device tags verified (session.wb_tags)</span></div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">return</span> handleYourApp(req, session);</div>
+                <div>&nbsp;&nbsp;}</div>
+                <div>};</div>
+              </div>
+            </div>
+
+            <!-- Panel 4: Zero-Key AI -->
+            <div class="feature-panel hidden" role="tabpanel" data-feature-panel="mesh-ai">
+              <div class="stack gap-lg">
+                <span class="eyebrow">Wirebeam AI &middot; Hosted Pro ($20/mo flat)</span>
+                <h3>65 AI models. Zero API keys on disk.</h3>
+                <p class="muted">Point any OpenAI SDK at your private BeamDNS hostname <code>http://ai.&lt;network&gt;.wirebeam.io/v1</code> (never public DNS). Device identity handles auth&mdash;with tag spend caps and per-model RPM limits.</p>
+                <ul class="feature-bullets">
+                  <li>Claude, GPT, Gemini, Grok, Llama, DeepSeek, Qwen &amp; Whisper</li>
+                  <li>0% markup with BYO Cloudflare &middot; 5% fee on prepaid Hosted credits</li>
+                  <li>Opt-in, off by default, and separate from zero-knowledge P2P traffic</li>
+                </ul>
+                <div><a class="btn ghost sm" href="/docs#wirebeam-ai">Wirebeam AI docs &rarr;</a></div>
+              </div>
+              <div class="dark-code-card">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">OpenAI-compatible SDK</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text='const ai = new OpenAI({ baseURL: "http://ai.acme.wirebeam.io/v1", apiKey: "wirebeam" });'>Copy</button>
+                </div>
+                <div class="term-comment">// Any OpenAI SDK &mdash; zero keys on disk</div>
+                <div><span class="term-indigo">const</span> ai = <span class="term-indigo">new</span> OpenAI({</div>
+                <div>&nbsp;&nbsp;baseURL: <span class="term-cyan">"http://ai.acme.wirebeam.io/v1"</span>,</div>
+                <div>&nbsp;&nbsp;apiKey: <span class="term-dim">"wirebeam"</span> <span class="term-comment">// ignored</span></div>
+                <div>});</div>
+                <div class="term-spacer"></div>
+                <div class="term-dim">wb/claude &middot; wb/gpt &middot; wb/gemini &middot; wb/deepseek</div>
+              </div>
+            </div>
+
+            <!-- Panel 5: Static IP & Fleet Ops -->
+            <div class="feature-panel hidden" role="tabpanel" data-feature-panel="fleet-ops">
+              <div class="stack gap-lg">
+                <span class="eyebrow">Static Egress &amp; Fleet Ops &middot; Free Core + $99/mo Fleet</span>
+                <h3>One static IP for allowlists. Bulk ops for hundreds of nodes.</h3>
+                <p class="muted">Deploy a static egress VPS in one line and route only allowlisted CIDRs through it&mdash;everything else stays direct. Scale effortlessly with bulk actions (Free) or CSV pre-provisioning, IPAM, and 8-target IaC/MDM snippets (Fleet Ops).</p>
+                <ul class="feature-bullets">
+                  <li>1-line Linux exit node (<code>exit.sh</code>), Docker &amp; AWS CloudFormation</li>
+                  <li>Multi-select bulk approve, revoke, tag, renew keys &amp; CSV/SSH exports (Free)</li>
+                  <li>IPAM, auto-hygiene, quarantine, API tokens &amp; GitOps sync (Fleet Ops)</li>
+                </ul>
+                <div class="row gap" style="flex-wrap:wrap;">
+                  <a class="btn ghost sm" href="/docs#static-egress">Static IP docs &rarr;</a>
+                  <a class="btn ghost sm" href="/docs#fleet">Fleet Ops docs &rarr;</a>
+                </div>
+              </div>
+              <div class="dark-code-card">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">1-line static egress node</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="curl -fsSL https://wirebeam.io/exit.sh | sudo sh">Copy</button>
+                </div>
+                <div class="term-comment"># Launch static egress on any VPS in one line</div>
+                <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/exit.sh | sudo sh</div>
+                <div class="term-ok">&#10003; prod-db <span class="term-cyan">203.0.113.0/24</span> &rarr; 198.51.100.42</div>
+                <div class="term-spacer"></div>
+                <div class="term-comment"># Bulk pre-provision fleet from CSV (Fleet Ops)</div>
+                <div class="term-dim">hostname,tags,ipv4,owner_email</div>
+                <div>web-01,<span class="term-cyan">prod;web</span>,10.13.10.11,ops@acme.com</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 2: COMPARE + /vs LANDING HUB -->
+        <section id="compare" class="section">
+          <div class="section-head">
+            <span class="eyebrow">Why Teams Switch</span>
+            <h2>Built for developers who outgrew legacy VPNs.</h2>
+            <p class="muted">Compare Wirebeam side by side against the tools it replaces.</p>
           </div>
 
-          <div id="compare" class="card compact-vs">
+          <div class="card compact-vs">
             <div class="table-wrap">
               <table class="vs-table">
                 <thead>
@@ -263,75 +410,48 @@
                     <td class="vs-wb">~10 MB Rust</td>
                     <td>~40&ndash;80 MB Go</td>
                   </tr>
-                  <tr>
-                    <td><strong>Bulk management &amp; provisioning</strong></td>
-                    <td class="vs-wb">Bulk ops (Free) + CSV, MDM &amp; 8-target IaC (Fleet)</td>
-                    <td>Manual or Enterprise-only</td>
-                  </tr>
                 </tbody>
               </table>
             </div>
           </div>
+
+          <div class="vs-hub-grid">
+            <a class="vs-hub-card" href="/vs/tailscale">
+              <div class="vs-hub-top">
+                <span class="badge accent">vs Tailscale</span>
+                <span class="vs-hub-stat">$0/seat</span>
+              </div>
+              <p>Same WireGuard speed with zero per-seat tax, visual ACLs instead of HuJSON, and 1-click migration.</p>
+              <span class="vs-hub-link">Compare vs Tailscale &rarr;</span>
+            </a>
+            <a class="vs-hub-card" href="/vs/ngrok">
+              <div class="vs-hub-top">
+                <span class="badge ok">vs ngrok</span>
+                <span class="vs-hub-stat">5&times; free data</span>
+              </div>
+              <p>Private-to-team HTTPS tunnels by default, custom domains at $20/mo flat, plus a full mesh VPN.</p>
+              <span class="vs-hub-link">Compare vs ngrok &rarr;</span>
+            </a>
+            <a class="vs-hub-card" href="/vs/zerotier">
+              <div class="vs-hub-top">
+                <span class="badge">vs ZeroTier</span>
+                <span class="vs-hub-stat">Unlimited</span>
+              </div>
+              <p>No 10-device free cap, standard audited WireGuard (<code>boringtun</code>), and built-in Fleet Ops.</p>
+              <span class="vs-hub-link">Compare vs ZeroTier &rarr;</span>
+            </a>
+          </div>
         </section>
 
-        <!-- SECTION 2: FREE FOREVER VS. HOSTED PRO -->
+        <!-- SECTION 3: CALCULATOR-FIRST PRICING -->
         <section id="pricing" class="section">
           <div class="section-head">
-            <span class="eyebrow">Free Forever, Pro &amp; Fleet Ops</span>
-            <h2>Start free forever. Upgrade only when you need more.</h2>
-            <p class="muted">No credit card. No per-seat tax. Direct peer-to-peer traffic is always free and unlimited.</p>
+            <span class="eyebrow">Pricing &amp; Savings</span>
+            <h2>Start free forever. Never pay per seat.</h2>
+            <p class="muted">No credit card. Direct peer-to-peer WireGuard traffic is always free and unlimited.</p>
           </div>
 
-          <div class="pricing-grid">
-            <div class="card price-card">
-              <div class="price-tier">Free Forever</div>
-              <div class="price-amount">$0<span>/month &middot; no card</span></div>
-              <p class="muted">Everything most developers, homelabs, and small teams need&mdash;free with no time limit.</p>
-              <ul class="price-list">
-                <li>Unlimited users &amp; devices (incl. username-only invites)</li>
-                <li>Unlimited direct WireGuard P2P (macOS, Linux, Windows, iOS &amp; Android)</li>
-                <li>HTTPS Tunnels (<code>*.wirebeam.app</code> &amp; <code>*.wirebeam.dev</code>, private or public)</li>
-                <li>Unlimited exit nodes &amp; Scoped Static IP Egress</li>
-                <li>5 GB/mo hard-capped relay &amp; tunnel data (direct P2P is 0 GB)</li>
-                <li>Visual ACLs, Default-Deny Zero-Trust &amp; BeamDNS</li>
-                <li><strong>Bulk Device Management &amp; Exports</strong> (multi-select approve, revoke, tag, renew keys &amp; delete; CSV, JSON &amp; SSH Config export)</li>
-              </ul>
-              <button class="btn full" data-open-auth="start">Start free</button>
-            </div>
-
-            <div class="card price-card featured">
-              <div class="featured-pill">Most popular &middot; No seat tax</div>
-              <div class="price-tier">Hosted Pro</div>
-              <div class="price-amount">$20<span>/month &middot; flat</span></div>
-              <div class="price-plus-lead">Everything in Free Forever, plus:</div>
-              <ul class="price-list">
-                <li><strong>100 GB/mo</strong> hard-capped relay &amp; tunnel data (20&times; more bandwidth)</li>
-                <li><strong>App Gate &amp; OIDC SSO</strong> (lock Cloudflare Workers &amp; web apps behind your live VPN, zero DNS changes)</li>
-                <li><strong>Custom Tunnel Domains</strong> (<code>app.yourdomain.com</code> with auto-TLS)</li>
-                <li><strong>Wirebeam AI</strong> (65 models at <code>http://ai.&lt;network&gt;.wirebeam.io/v1</code>, private mesh-only, zero API keys, tag budgets &amp; RPM caps)</li>
-                <li><strong>BYO Cloudflare (BYOC)</strong> &mdash; connect your own Cloudflare account ($0 AI fee &amp; auto DNS)</li>
-                <li><strong>Pro Reports, Audit Logs &amp; CSV/JSON Exports</strong> (per-device relay &amp; AI spend breakdowns)</li>
-              </ul>
-              <button class="btn accent full" data-open-auth="start">Upgrade to Pro</button>
-            </div>
-
-            <div class="card price-card">
-              <div class="price-tier">Hosted Fleet Ops</div>
-              <div class="price-amount">$99<span>/month &middot; flat</span></div>
-              <div class="price-plus-lead">Everything in Hosted Pro, plus:</div>
-              <ul class="price-list">
-                <li><strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5&times; Pro)</li>
-                <li><strong>Bulk Provisioning &amp; IPAM</strong> (CSV bulk pre-provisioning, reusable enrollment profiles, IP pools &amp; static reservations, 8-target deploy snippets for Shell, Cloud-Init, Docker, K8s, Ansible, Terraform, macOS &amp; Windows MDM)</li>
-                <li><strong>Bulk Fleet Management &amp; Auto-Hygiene</strong> (bulk quarantine/unquarantine, isolate compromised nodes, stale/ephemeral auto-prune &amp; min client version policy)</li>
-                <li><strong>IaC &amp; GitOps Sync</strong> (Ansible &amp; Terraform inventory exports, JSON config export/import)</li>
-                <li><strong>Scoped API Tokens &amp; Signed Webhooks</strong> (<code>wb_api_...</code> tokens &amp; HMAC-SHA256 <code>whsec_...</code> webhooks)</li>
-                <li><strong>Org-Enforced OIDC SSO</strong> (Google Workspace, Microsoft Entra ID, Okta &amp; Custom OIDC)</li>
-              </ul>
-              <button class="btn full" data-open-auth="start">Upgrade to Fleet Ops</button>
-            </div>
-          </div>
-
-          <div id="seat-tax-calc" class="card seat-calc" aria-labelledby="seat-calc-title">
+          <div id="seat-tax-calc" class="card seat-calc" style="margin-bottom:28px;" aria-labelledby="seat-calc-title">
             <div class="seat-calc-head">
               <div>
                 <span class="eyebrow">VPN Seat-Tax Calculator</span>
@@ -393,18 +513,54 @@
             </div>
           </div>
 
-          <div class="card selfhost-banner">
-            <div class="stack" style="gap:4px;">
-              <div class="row gap" style="flex-wrap:wrap;">
-                <strong style="font-size:1.05rem;">Self-Hosted Core (MIT) &mdash; $0 forever</strong>
-                <span class="badge ok">Open-source core</span>
-              </div>
-              <span class="muted">Deploy the MIT control plane to your own Cloudflare account in 1 command. Unlimited users, devices, P2P WireGuard, BeamDNS, ACLs, Bulk Device Management, Static Egress &amp; HTTPS Tunnels. Cloud Pro features (App Gate, Wirebeam AI, Custom Domains, BYOC &amp; Reports) are exclusive to Wirebeam Cloud.</span>
+          <div class="pricing-grid">
+            <div class="card price-card">
+              <div class="price-tier">Free Forever</div>
+              <div class="price-amount">$0<span>/month &middot; no card</span></div>
+              <p class="muted">Unlimited users, devices &amp; direct P2P for developers, homelabs, and small teams.</p>
+              <ul class="price-list">
+                <li>Unlimited users &amp; devices (incl. username invites)</li>
+                <li>Unlimited direct WireGuard P2P on all 5 platforms</li>
+                <li>HTTPS Tunnels (<code>*.wirebeam.app</code> &amp; <code>.dev</code>)</li>
+                <li>Unlimited exit nodes &amp; Scoped Static IP Egress</li>
+                <li>5 GB/mo hard-capped relay &amp; tunnel data</li>
+                <li>Visual ACLs, Default-Deny, BeamDNS &amp; bulk ops</li>
+              </ul>
+              <button class="btn full" data-open-auth="start">Start free</button>
             </div>
-            <a class="btn" href="/docs#self-host">Self-host in 1 click</a>
+
+            <div class="card price-card featured">
+              <div class="featured-pill">Most popular &middot; No seat tax</div>
+              <div class="price-tier">Hosted Pro</div>
+              <div class="price-amount">$20<span>/month &middot; flat</span></div>
+              <div class="price-plus-lead">Everything in Free Forever, plus:</div>
+              <ul class="price-list">
+                <li><strong>100 GB/mo</strong> hard-capped relay &amp; tunnel data</li>
+                <li><strong>App Gate &amp; OIDC SSO</strong> (Workers &amp; web apps)</li>
+                <li><strong>Custom Tunnel Domains</strong> with auto-TLS</li>
+                <li><strong>Wirebeam AI</strong> (65 models, zero API keys, caps)</li>
+                <li><strong>BYO Cloudflare (BYOC)</strong> &mdash; $0 AI fee &amp; auto DNS</li>
+                <li><strong>Pro Reports, Audit Logs &amp; Exports</strong></li>
+              </ul>
+              <button class="btn accent full" data-open-auth="start">Upgrade to Pro</button>
+            </div>
+
+            <div class="card price-card">
+              <div class="price-tier">Hosted Fleet Ops</div>
+              <div class="price-amount">$99<span>/month &middot; flat</span></div>
+              <div class="price-plus-lead">Everything in Hosted Pro, plus:</div>
+              <ul class="price-list">
+                <li><strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data</li>
+                <li><strong>CSV Bulk Provisioning &amp; IPAM</strong> pools</li>
+                <li><strong>8-Target IaC &amp; MDM Snippets</strong> (K8s, Terraform, MDM)</li>
+                <li><strong>Quarantine &amp; Auto-Hygiene</strong> policies</li>
+                <li><strong>Scoped API Tokens &amp; Signed Webhooks</strong></li>
+                <li><strong>Org-Enforced OIDC SSO</strong> (Google, Entra, Okta)</li>
+              </ul>
+              <button class="btn full" data-open-auth="start">Upgrade to Fleet Ops</button>
+            </div>
           </div>
 
-          <!-- Compact 2-block Relay Explainer -->
           <div class="relay-explainer-grid">
             <div class="card relay-explainer-card">
               <div class="row between" style="flex-wrap:wrap;gap:8px;">
@@ -452,140 +608,83 @@
           </div>
         </section>
 
-        <!-- SECTION 3: FEATURE DEEP DIVES -->
-        <section id="extras" class="section">
+        <!-- SECTION 4: SWITCH OR SELF-HOST IN 60 SECONDS -->
+        <section id="migrate" class="section">
           <div class="section-head">
-            <span class="eyebrow">Feature Deep Dives</span>
-            <h2>How the superpowers work.</h2>
-            <p class="muted">Built straight into your ~10 MB WireGuard daemon&mdash;no extra subscriptions, no API keys on disk, no router setup.</p>
+            <span class="eyebrow">60-Second Onboarding</span>
+            <h2>Switch from Tailscale or self-host in one click.</h2>
+            <p class="muted">Use your coding agent or run our zero-dependency scripts&mdash;no lock-in, ever.</p>
           </div>
 
-          <div class="sexy-stack">
-            <!-- 1. App Gate (Cloudflare Workers & Web Apps) -->
-            <div id="app-gate" class="sexy-row">
-              <div class="stack gap-lg">
-                <span class="eyebrow">App Gate &middot; Cloudflare Workers &amp; OIDC</span>
-                <h3>Lock down Cloudflare Workers &amp; web apps behind your live VPN.</h3>
-                <p class="muted">Locking a Cloudflare Worker behind a real WireGuard VPN used to mean enterprise Access seats or fragile IP allowlists. <strong>App Gate</strong> solves it cleanly: drop 10 lines of standard OIDC in front of any Cloudflare Worker or web app with zero DNS changes. Your local daemon attests a live, approved device (<code>wb_device_gate: true</code>) and tags automatically&mdash;if the VPN is off, users get a branded <strong>VPN Required</strong> screen that auto-unlocks when they connect.</p>
-                <div class="sexy-pills">
-                  <span class="badge">Cloudflare Workers &amp; any OIDC app</span>
-                  <span class="badge accent">Hosted Pro</span>
-                  <span class="badge ok">Keep your own login or Full SSO</span>
-                  <span class="badge">Zero DNS changes</span>
+          <div class="migrate-grid">
+            <article class="migrate-card">
+              <div class="row gap" style="flex-wrap:wrap;">
+                <span class="badge ok">Zero downtime</span>
+                <span class="badge">Runs alongside Tailscale</span>
+              </div>
+              <h3>1-Click Migrate from Tailscale</h3>
+              <p class="muted">Paste into Claude Code, Codex, or Antigravity. It runs a read-only dry-run first, translates HuJSON ACLs, invites users, and mints tag-grouped setup keys.</p>
+              <div class="migrate-prompt-box">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">AI Agent Prompt</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.">Copy</button>
                 </div>
-                <div><a class="btn ghost sm" href="/docs#sso-apps">App Gate docs &rarr;</a></div>
+                Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.
               </div>
-              <div class="dark-code-card">
-                <div class="term-comment">// Drop in front of any Cloudflare Worker &mdash; zero DNS changes</div>
-                <div><span class="term-indigo">export default</span> {</div>
-                <div>&nbsp;&nbsp;<span class="term-indigo">async</span> fetch(req: Request, env: Env) {</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">const</span> session = <span class="term-indigo">await</span> verifyWirebeamCookie(req, env.WB_JWKS_URL);</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">if</span> (!session?.wb_device_gate) {</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-comment">// Attests local daemon (127.0.0.1) &mdash; Chrome, Safari &amp; Firefox</span></div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">return</span> Response.redirect(wirebeamAuthorizeUrl(env, req.url), <span class="term-cyan">302</span>);</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;}</div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-ok">// Live VPN + device tags verified (session.wb_tags)</span></div>
-                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">return</span> handleYourApp(req, session);</div>
-                <div>&nbsp;&nbsp;}</div>
-                <div>};</div>
+              <div class="migrate-prompt-box">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">Or run the script directly (Node 18+)</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="curl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs && node migrate-tailscale.mjs --dry-run">Copy</button>
+                </div>
+                $ curl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs<br />
+                $ node migrate-tailscale.mjs --dry-run
               </div>
-            </div>
+              <div class="migrate-card-foot">
+                <a class="btn ghost sm" href="/migrate-tailscale.md" target="_blank" rel="noopener">Agent Runbook &rarr;</a>
+                <a class="btn ghost sm" href="/vs/tailscale">Compare vs Tailscale &rarr;</a>
+              </div>
+            </article>
 
-            <!-- 2. HTTPS Tunnels -->
-            <div id="tunnels" class="sexy-row reverse">
-              <div class="dark-code-card">
-                <div class="term-comment"># Private link (team sign-in required)</div>
-                <div><span class="term-prompt">$</span> wirebeam share 3000 --slug app</div>
-                <div class="term-ok">&#10003; <span class="term-cyan">https://app-myteam.wirebeam.app</span></div>
-                <div class="term-spacer"></div>
-                <div class="term-comment"># Public webhook or client demo</div>
-                <div><span class="term-prompt">$</span> wirebeam share 8080 --slug demo --domain wirebeam.dev --public</div>
-                <div class="term-ok">&#10003; <span class="term-cyan">https://demo-myteam.wirebeam.dev</span></div>
+            <article class="migrate-card">
+              <div class="row gap" style="flex-wrap:wrap;">
+                <span class="badge ok">$0 forever</span>
+                <span class="badge accent">MIT Open Source</span>
               </div>
-              <div class="stack gap-lg">
-                <span class="eyebrow">HTTPS Tunnels</span>
-                <h3>Share localhost with one link.</h3>
-                <p class="muted">Turn any local port into a real <code>https://*.wirebeam.app</code> link. Private to your team by default, or public for demos and webhooks&mdash;plus custom domains (<code>app.yourdomain.com</code>) on Hosted Pro (self-hosted uses your Worker's own <code>TUNNEL_BASE_DOMAINS</code>).</p>
-                <div class="sexy-pills">
-                  <span class="badge">*.wirebeam.app &amp; .dev (Free)</span>
-                  <span class="badge accent">Custom domains (Pro)</span>
-                  <span class="badge ok">Private by default</span>
+              <h3>1-Click Self-Host on Cloudflare</h3>
+              <p class="muted">Deploy the unlimited MIT control plane to your own Cloudflare Workers, D1, and R2 account. Zero VPS patching, zero cert renewals.</p>
+              <div class="migrate-prompt-box">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">1-Command Deploy</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="git clone https://github.com/workrr-ai/wirebeam.git && cd wirebeam && ./scripts/self-host.sh">Copy</button>
                 </div>
-                <div><a class="btn ghost sm" href="/docs#tunnels">Tunnel docs &rarr;</a></div>
+                $ git clone https://github.com/workrr-ai/wirebeam.git<br />
+                $ cd wirebeam &amp;&amp; ./scripts/self-host.sh
               </div>
-            </div>
+              <div class="migrate-prompt-box">
+                <div class="copy-inline-row">
+                  <span class="copy-inline-label">Or via AI Agent</span>
+                  <button type="button" class="copy-mini-btn" data-copy-text="Read docs/AGENT-SELF-HOST.md and deploy Wirebeam to my Cloudflare account using .env.selfhost.">Copy</button>
+                </div>
+                Read docs/AGENT-SELF-HOST.md and deploy Wirebeam to my Cloudflare account using .env.selfhost.
+              </div>
+              <div class="migrate-card-foot">
+                <a class="btn ghost sm" href="/docs#self-host">Self-host docs &rarr;</a>
+                <a class="btn ghost sm" href="https://github.com/workrr-ai/wirebeam" target="_blank" rel="noopener">View on GitHub &rarr;</a>
+              </div>
+            </article>
+          </div>
+        </section>
 
-            <!-- 3. Wirebeam AI -->
-            <div id="mesh-ai" class="sexy-row">
-              <div class="stack gap-lg">
-                <span class="eyebrow">Wirebeam AI &middot; Hosted Pro</span>
-                <h3>65 AI models. Zero API keys.</h3>
-                <p class="muted">Point any OpenAI SDK to your private BeamDNS hostname <code>http://ai.&lt;network&gt;.wirebeam.io/v1</code> (never public DNS). Your device logs in automatically&mdash;with tag spend caps and per-model RPM limits so agents never burn your card.</p>
-                <div class="sexy-pills">
-                  <span class="badge accent">Claude &middot; GPT &middot; Gemini &middot; DeepSeek</span>
-                  <span class="badge">Spend caps</span>
-                  <span class="badge">0% markup with BYOC &middot; 5% fee on Hosted credits</span>
-                </div>
-                <div><a class="btn ghost sm" href="/docs#wirebeam-ai">AI docs &rarr;</a></div>
-              </div>
-              <div class="dark-code-card">
-                <div class="term-comment">// Any OpenAI SDK &mdash; zero keys on disk</div>
-                <div><span class="term-indigo">const</span> ai = <span class="term-indigo">new</span> OpenAI({</div>
-                <div>&nbsp;&nbsp;baseURL: <span class="term-cyan">"http://ai.acme.wirebeam.io/v1"</span>,</div>
-                <div>&nbsp;&nbsp;apiKey: <span class="term-dim">"wirebeam"</span> <span class="term-comment">// ignored</span></div>
-                <div>});</div>
-                <div class="term-spacer"></div>
-                <div class="term-dim">wb/claude &middot; wb/gpt &middot; wb/gemini &middot; wb/deepseek</div>
-              </div>
-            </div>
-
-            <!-- 4. Static IP Egress -->
-            <div id="static-egress" class="sexy-row reverse">
-              <div class="dark-code-card">
-                <div class="term-comment"># Launch on any VPS in one line</div>
-                <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/exit.sh | sudo sh</div>
-                <div class="term-spacer"></div>
-                <div class="term-comment"># Route only allowlisted IPs</div>
-                <div class="term-ok">&#10003; prod-db <span class="term-cyan">203.0.113.0/24</span> &rarr; 198.51.100.42</div>
-                <div class="term-dim">&nbsp;&nbsp;Everything else stays fast &amp; direct.</div>
-              </div>
-              <div class="stack gap-lg">
-                <span class="eyebrow">Static IP Egress</span>
-                <h3>One static IP for your whole team.</h3>
-                <p class="muted">Need an allowlisted IP for a bank API or database? Launch your own cheap VPS in one click and route only those IPs through it&mdash;everything else stays fast and direct.</p>
-                <div class="sexy-pills">
-                  <span class="badge">1-click AWS / Linux / Docker</span>
-                  <span class="badge">Route only what needs it</span>
-                  <span class="badge ok">Free (cost of your VPS)</span>
-                </div>
-                <div><a class="btn ghost sm" href="/docs#static-egress">Static IP docs &rarr;</a></div>
-              </div>
-            </div>
-
-            <!-- 5. Bulk Management & Fleet Provisioning -->
-            <div id="fleet-ops" class="sexy-row">
-              <div class="stack gap-lg">
-                <span class="eyebrow">Bulk Management &amp; Provisioning &middot; Free Core &amp; Fleet Ops</span>
-                <h3>Provision hundreds of nodes. Manage your fleet in bulk.</h3>
-                <p class="muted">Select devices in the console to bulk <strong>approve, revoke, tag, renew keys, or delete</strong>&mdash;and export CSV, JSON, or SSH Config inventories free for everyone. Upgrade to <strong>Hosted Fleet Ops ($99/mo flat)</strong> for <strong>CSV bulk pre-provisioning</strong>, IPAM pools &amp; static reservations, enrollment profiles with <strong>8-target deploy snippets</strong> (Shell, Cloud-Init, Docker, K8s, Ansible, Terraform, macOS &amp; Windows MDM), bulk quarantine, auto-hygiene, and GitOps sync.</p>
-                <div class="sexy-pills">
-                  <span class="badge ok">Bulk actions &amp; exports (Free)</span>
-                  <span class="badge accent">CSV pre-provisioning &amp; IPAM (Fleet)</span>
-                  <span class="badge">8-target MDM &amp; IaC snippets</span>
-                  <span class="badge">Bulk quarantine &amp; auto-hygiene</span>
-                </div>
-                <div><a class="btn ghost sm" href="/docs#fleet">Fleet &amp; provisioning docs &rarr;</a></div>
-              </div>
-              <div class="dark-code-card">
-                <div class="term-comment"># Bulk pre-provision from CSV (IPAM + tags + static IPs)</div>
-                <div class="term-dim">hostname,tags,ipv4,owner_email</div>
-                <div>web-01,<span class="term-cyan">prod;web</span>,10.13.10.11,ops@acme.com</div>
-                <div>web-02,<span class="term-cyan">prod;web</span>,10.13.10.12,ops@acme.com</div>
-                <div class="term-spacer"></div>
-                <div class="term-comment"># Zero-touch enroll via 8-target snippets (Cloud-Init, K8s, MDM)</div>
-                <div><span class="term-prompt">$</span> wirebeam up --auth-key wb_enroll_...</div>
-                <div class="term-ok">&#10003; Fleet enrolled &middot; Ansible &amp; Terraform inventory ready</div>
-              </div>
+        <!-- CLOSING CTA -->
+        <section class="section" style="padding-top:12px;">
+          <div class="closing-cta">
+            <span class="eyebrow">Ready in 60 seconds</span>
+            <h2>Stop paying per-seat VPN taxes.</h2>
+            <p class="muted">Unlimited users, unlimited devices, and ~95% direct P2P WireGuard traffic&mdash;free forever on Wirebeam Cloud or self-hosted under MIT.</p>
+            <div class="row gap" style="flex-wrap:wrap;justify-content:center;">
+              <button class="btn primary lg" data-open-auth="start">Start free &mdash; $0/mo</button>
+              <a class="btn lg" href="#migrate">Migrate from Tailscale</a>
+              <a class="btn ghost lg" href="/vs/tailscale">Compare vs Tailscale</a>
             </div>
           </div>
         </section>
@@ -601,6 +700,7 @@
             <a href="/vs/tailscale" class="muted">vs Tailscale</a>
             <a href="/vs/ngrok" class="muted">vs ngrok</a>
             <a href="/vs/zerotier" class="muted">vs ZeroTier</a>
+            <a href="/migrate-tailscale.md" class="muted">Migrate</a>
             <a href="/docs" class="muted">Docs</a>
             <a href="/security" class="muted">Security</a>
             <a href="/privacy" class="muted">Privacy</a>

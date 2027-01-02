@@ -4,9 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Wirebeam vs. Tailscale — Free Unlimited WireGuard Mesh (No Seat Tax)</title>
-    <meta name="description" content="Compare Wirebeam and Tailscale: ~10 MB Rust vs ~60 MB Go, $0 unlimited users vs per-seat pricing, 1-click Cloudflare self-host vs Headscale VPS, built-in HTTPS tunnels, App Gate, and zero-key AI." />
+    <meta name="description" content="Compare Wirebeam and Tailscale: ~10 MB Rust vs ~60 MB Go, $0 unlimited users vs per-seat pricing, 1-click Cloudflare self-host vs Headscale VPS, built-in HTTPS tunnels, App Gate, and 1-click Tailscale migration." />
+    <meta property="og:title" content="Wirebeam vs. Tailscale — WireGuard Mesh Without the Per-Seat Tax" />
+    <meta property="og:description" content="Unlimited users & devices free forever, ~10 MB Rust client, visual ACLs instead of HuJSON, and 1-click zero-downtime migration from Tailscale." />
+    <meta property="og:image" content="https://wirebeam.io/images/og-wirebeam.png" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <script src="/theme-init.js"></script>
+    <script src="/vs/vs-page.js" defer></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -14,7 +20,7 @@
       <div class="nav-inner">
         <a href="/" class="brand"><img src="/favicon.svg" alt="" width="26" height="26" /><span>Wirebeam</span></a>
         <nav class="nav-links">
-          <a href="/#mesh">Mesh</a>
+          <a href="/#features">Features</a>
           <a href="/#pricing">Pricing</a>
           <a href="/#seat-tax-calc">Calculator</a>
           <a href="/vs/ngrok">vs ngrok</a>
@@ -28,16 +34,47 @@
       </div>
     </header>
 
-    <main class="section" style="max-width:960px;padding-top:48px;">
+    <main class="section" style="max-width:980px;padding-top:48px;">
       <span class="eyebrow">Wirebeam vs. Tailscale</span>
-      <h1 class="hero-title" style="font-size:clamp(2rem,4vw,3rem);text-align:left;">Same WireGuard speed. Zero per-seat tax.</h1>
-      <p class="muted" style="font-size:1.05rem;line-height:1.6;max-width:720px;margin:0 0 28px;">
+      <h1 class="hero-title" style="font-size:clamp(2.1rem,4.4vw,3.15rem);text-align:left;margin-top:8px;">Same WireGuard speed.<br /><span class="beam-text">Zero per-seat tax.</span></h1>
+      <p class="muted" style="font-size:1.05rem;line-height:1.6;max-width:720px;margin:0 0 24px;">
         Wirebeam is a ~10 MB MIT open-source Rust WireGuard mesh built for teams that outgrew per-user VPN pricing, HuJSON ACL files, and bolting on separate tools for HTTPS tunnels, Worker auth, and AI API keys.
       </p>
 
-      <div class="row gap" style="flex-wrap:wrap;margin-bottom:32px;">
+      <div class="row gap" style="flex-wrap:wrap;margin-bottom:28px;">
         <a href="https://app.wirebeam.io/?ref=vs_tailscale" class="btn primary lg">Start free &mdash; $0/mo</a>
-        <a href="/#seat-tax-calc" class="btn lg">Calculate your savings</a>
+        <a href="#migrate-tailscale" class="btn lg">1-Click Migrate</a>
+        <a href="/#seat-tax-calc" class="btn ghost lg">Calculate savings</a>
+      </div>
+
+      <div class="vs-win-strip">
+        <div class="vs-win-tile">
+          <strong>$0 / seat</strong>
+          <span>Unlimited users vs. $6&ndash;$18/user/mo</span>
+        </div>
+        <div class="vs-win-tile">
+          <strong>~10 MB Rust</strong>
+          <span>vs. ~40&ndash;80 MB Go client</span>
+        </div>
+        <div class="vs-win-tile">
+          <strong>1-Click MIT</strong>
+          <span>Cloudflare Workers vs. Headscale VPS</span>
+        </div>
+      </div>
+
+      <div class="vs-switch-grid">
+        <article class="card evo-card">
+          <h3>Zero-downtime switch</h3>
+          <p>Runs alongside Tailscale on <code>10.13.0.0/16</code> so you migrate host by host with zero SSH lockout.</p>
+        </article>
+        <article class="card evo-card">
+          <h3>Visual ACLs, no HuJSON</h3>
+          <p>Point-and-click tag rules, stateful conntrack, and 1-click Default-Deny right in your dashboard.</p>
+        </article>
+        <article class="card evo-card">
+          <h3>1-click MIT self-hosting</h3>
+          <p>Deploy the entire control plane onto your own Cloudflare account&mdash;no VPS patching or cert renewals.</p>
+        </article>
       </div>
 
       <div class="card compact-vs" style="margin-bottom:28px;">
@@ -58,7 +95,7 @@
               </tr>
               <tr>
                 <td><strong>25-person team</strong></td>
-                <td class="vs-wb">$0 Free / $20 mo flat Pro</td>
+                <td class="vs-wb">$0 Free / $20/mo flat Pro</td>
                 <td>$150&ndash;$450/mo ($6&ndash;$18/user/mo)</td>
               </tr>
               <tr>
@@ -101,33 +138,11 @@
         </div>
       </div>
 
-      <div class="evo-grid" style="margin-bottom:28px;">
-        <article class="card evo-card">
-          <h3>Switch in 60 seconds</h3>
-          <p>Runs cleanly alongside existing VPNs on <code>10.13.0.0/16</code> so you can migrate device by device with zero downtime.</p>
-        </article>
-        <article class="card evo-card">
-          <h3>1-click MIT self-hosting</h3>
-          <p>Deploy the entire control plane onto your own Cloudflare account in one command&mdash;no VPS patching or cert renewals.</p>
-        </article>
-      </div>
-
-      <div class="dark-code-card" style="margin-bottom:28px;">
-        <div class="term-comment"># Install the ~10 MB Rust client and connect</div>
-        <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/install.sh | sh</div>
-        <div><span class="term-prompt">$</span> wirebeam up</div>
-        <div class="term-ok">&#10003; Connected to WireGuard mesh &middot; 10.13.0.0/16 &middot; Direct P2P</div>
-        <div class="term-spacer"></div>
-        <div class="term-comment"># Share localhost privately to your team (zero config)</div>
-        <div><span class="term-prompt">$</span> wirebeam share 3000 --slug preview</div>
-        <div class="term-ok">&#10003; <span class="term-cyan">https://preview-myteam.wirebeam.app</span></div>
-      </div>
-
-      <div class="card" style="margin-bottom:28px;">
-        <div class="row between" style="flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px;">
+      <div id="migrate-tailscale" class="card" style="margin-bottom:28px;">
+        <div class="row between" style="flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:14px;">
           <div>
-            <strong style="font-size:1.1rem;">1-Click Migrate from Tailscale</strong>
-            <p class="muted" style="margin:4px 0 0;">Runs a read-only dry-run first, translates HuJSON ACLs, invites users, and mints tag-grouped setup keys—zero downtime.</p>
+            <strong style="font-size:1.15rem;">1-Click Migrate from Tailscale</strong>
+            <p class="muted" style="margin:4px 0 0;">Read-only dry-run first, HuJSON ACL translation, team invites, and tag-grouped setup keys.</p>
           </div>
           <div class="row gap" style="flex-wrap:wrap;">
             <a href="/migrate-tailscale.md" target="_blank" rel="noopener" class="btn sm">Agent Runbook</a>
@@ -135,23 +150,28 @@
           </div>
         </div>
         <div class="dark-code-card" style="margin:0;">
-          <div class="term-comment"># Option A: Paste into Claude Code, Codex, or Antigravity</div>
+          <div class="copy-inline-row">
+            <span class="copy-inline-label">Option A &middot; Paste into Claude Code, Codex, or Antigravity</span>
+            <button type="button" class="copy-mini-btn" data-copy-text="Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.">Copy</button>
+          </div>
           <div>Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.</div>
           <div class="term-spacer"></div>
-          <div class="term-comment"># Option B: Zero-dependency Node 18+ script (dry-run by default)</div>
+          <div class="copy-inline-row">
+            <span class="copy-inline-label">Option B &middot; Zero-dependency Node 18+ script (dry-run default)</span>
+            <button type="button" class="copy-mini-btn" data-copy-text="curl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs && node migrate-tailscale.mjs --dry-run">Copy</button>
+          </div>
           <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs</div>
           <div><span class="term-prompt">$</span> node migrate-tailscale.mjs --dry-run</div>
         </div>
       </div>
 
-      <div class="card row between" style="flex-wrap:wrap;gap:16px;align-items:center;">
-        <div>
-          <strong style="font-size:1.05rem;">Ready to drop the per-seat VPN tax?</strong>
-          <p class="muted" style="margin:4px 0 0;">Unlimited users, unlimited devices, and ~95% direct P2P traffic free forever.</p>
-        </div>
-        <div class="row gap" style="flex-wrap:wrap;">
-          <a href="/#seat-tax-calc" class="btn">Seat-Tax Calculator</a>
-          <a href="https://app.wirebeam.io/?ref=vs_tailscale" class="btn primary">Start free</a>
+      <div class="closing-cta">
+        <span class="eyebrow">Switch in 60 seconds</span>
+        <h2>Ready to drop the per-seat VPN tax?</h2>
+        <p class="muted">Unlimited users, unlimited devices, and ~95% direct P2P WireGuard traffic&mdash;free forever.</p>
+        <div class="row gap" style="flex-wrap:wrap;justify-content:center;">
+          <a href="https://app.wirebeam.io/?ref=vs_tailscale" class="btn primary lg">Start free &mdash; $0/mo</a>
+          <a href="/#seat-tax-calc" class="btn lg">Seat-Tax Calculator</a>
         </div>
       </div>
     </main>
@@ -162,6 +182,7 @@
         <div class="row gap" style="flex-wrap:wrap;">
           <a href="/vs/ngrok" class="muted">vs ngrok</a>
           <a href="/vs/zerotier" class="muted">vs ZeroTier</a>
+          <a href="/migrate-tailscale.md" class="muted">Migrate</a>
           <a href="/docs" class="muted">Docs</a>
           <a href="/security" class="muted">Security</a>
           <a href="/privacy" class="muted">Privacy</a>

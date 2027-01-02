@@ -5,8 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Wirebeam vs. ngrok — Free Private &amp; Public HTTPS Tunnels + Mesh VPN</title>
     <meta name="description" content="Compare Wirebeam and ngrok: one command creates private-to-team or public HTTPS tunnels on *.wirebeam.app and *.wirebeam.dev, with custom domains at $20/mo flat plus a full WireGuard mesh." />
+    <meta property="og:title" content="Wirebeam vs. ngrok — HTTPS Tunnels, Private by Default" />
+    <meta property="og:description" content="5 GB/mo free tunnel & relay bandwidth, private-to-team by default, custom domains at $20/mo flat, plus a full unlimited WireGuard mesh." />
+    <meta property="og:image" content="https://wirebeam.io/images/og-wirebeam.png" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <script src="/theme-init.js"></script>
+    <script src="/vs/vs-page.js" defer></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -14,7 +20,7 @@
       <div class="nav-inner">
         <a href="/" class="brand"><img src="/favicon.svg" alt="" width="26" height="26" /><span>Wirebeam</span></a>
         <nav class="nav-links">
-          <a href="/#tunnels">Tunnels</a>
+          <a href="/#features">Features</a>
           <a href="/#pricing">Pricing</a>
           <a href="/#seat-tax-calc">Calculator</a>
           <a href="/vs/tailscale">vs Tailscale</a>
@@ -28,16 +34,46 @@
       </div>
     </header>
 
-    <main class="section" style="max-width:960px;padding-top:48px;">
+    <main class="section" style="max-width:980px;padding-top:48px;">
       <span class="eyebrow">Wirebeam vs. ngrok</span>
-      <h1 class="hero-title" style="font-size:clamp(2rem,4vw,3rem);text-align:left;">Free HTTPS tunnels. Private by default. Plus a full mesh VPN.</h1>
-      <p class="muted" style="font-size:1.05rem;line-height:1.6;max-width:720px;margin:0 0 28px;">
+      <h1 class="hero-title" style="font-size:clamp(2.1rem,4.4vw,3.15rem);text-align:left;margin-top:8px;">HTTPS tunnels, private by default.<br /><span class="beam-text">Plus a full mesh VPN.</span></h1>
+      <p class="muted" style="font-size:1.05rem;line-height:1.6;max-width:720px;margin:0 0 24px;">
         Expose any local port with <code>wirebeam share 3000</code> and get instant auto-TLS on <code>*.wirebeam.app</code> or <code>*.wirebeam.dev</code>. Keep it private to your team by default or pass <code>--public</code> for webhooks and client demos&mdash;without per-seat tunnel bills.
       </p>
 
-      <div class="row gap" style="flex-wrap:wrap;margin-bottom:32px;">
+      <div class="row gap" style="flex-wrap:wrap;margin-bottom:28px;">
         <a href="https://app.wirebeam.io/?ref=vs_ngrok" class="btn primary lg">Start free &mdash; $0/mo</a>
-        <a href="/#tunnels" class="btn lg">See tunnel docs</a>
+        <a href="/docs#tunnels" class="btn lg">Tunnel docs</a>
+      </div>
+
+      <div class="vs-win-strip">
+        <div class="vs-win-tile">
+          <strong>5&times; free data</strong>
+          <span>5 GB/mo free vs. 1 GB/mo transfer cap</span>
+        </div>
+        <div class="vs-win-tile">
+          <strong>Private default</strong>
+          <span>Team-only auth with zero extra code</span>
+        </div>
+        <div class="vs-win-tile">
+          <strong>$20/mo flat</strong>
+          <span>Custom domains + 100 GB + full mesh</span>
+        </div>
+      </div>
+
+      <div class="vs-switch-grid">
+        <article class="card evo-card">
+          <h3>Safe staging links</h3>
+          <p>Every tunnel requires network membership by default&mdash;no accidental public dev servers.</p>
+        </article>
+        <article class="card evo-card">
+          <h3>One flag for webhooks</h3>
+          <p>Pass <code>--public</code> when you need Stripe webhooks or a quick shareable client preview.</p>
+        </article>
+        <article class="card evo-card">
+          <h3>MIT self-hostable edge</h3>
+          <p>Bring your own Cloudflare domains via BYOC ($20 Pro) or deploy the MIT Worker on your own account.</p>
+        </article>
       </div>
 
       <div class="card compact-vs" style="margin-bottom:28px;">
@@ -97,6 +133,10 @@
       </div>
 
       <div class="dark-code-card" style="margin-bottom:28px;">
+        <div class="copy-inline-row">
+          <span class="copy-inline-label">Private &amp; public HTTPS tunnels</span>
+          <button type="button" class="copy-mini-btn" data-copy-text="wirebeam share 3000 --slug staging">Copy</button>
+        </div>
         <div class="term-comment"># Private link (only authenticated team members can open it)</div>
         <div><span class="term-prompt">$</span> wirebeam share 3000 --slug staging</div>
         <div class="term-ok">&#10003; <span class="term-cyan">https://staging-myteam.wirebeam.app</span> (private)</div>
@@ -106,14 +146,13 @@
         <div class="term-ok">&#10003; <span class="term-cyan">https://webhook-myteam.wirebeam.dev</span> (public)</div>
       </div>
 
-      <div class="card row between" style="flex-wrap:wrap;gap:16px;align-items:center;">
-        <div>
-          <strong style="font-size:1.05rem;">Replace ngrok and your VPN with one ~10 MB binary.</strong>
-          <p class="muted" style="margin:4px 0 0;">Free forever for personal projects and teams. Flat $20/mo when you want custom domains and 100 GB/mo.</p>
-        </div>
-        <div class="row gap" style="flex-wrap:wrap;">
-          <a href="/vs/tailscale" class="btn">Compare vs Tailscale</a>
-          <a href="https://app.wirebeam.io/?ref=vs_ngrok" class="btn primary">Start free</a>
+      <div class="closing-cta">
+        <span class="eyebrow">One ~10 MB binary</span>
+        <h2>Replace ngrok and your VPN in 60 seconds.</h2>
+        <p class="muted">Free forever for personal projects and teams. Flat $20/mo when you want custom domains and 100 GB/mo.</p>
+        <div class="row gap" style="flex-wrap:wrap;justify-content:center;">
+          <a href="https://app.wirebeam.io/?ref=vs_ngrok" class="btn primary lg">Start free &mdash; $0/mo</a>
+          <a href="/vs/tailscale" class="btn lg">Compare vs Tailscale</a>
         </div>
       </div>
     </main>
@@ -124,6 +163,7 @@
         <div class="row gap" style="flex-wrap:wrap;">
           <a href="/vs/tailscale" class="muted">vs Tailscale</a>
           <a href="/vs/zerotier" class="muted">vs ZeroTier</a>
+          <a href="/migrate-tailscale.md" class="muted">Migrate</a>
           <a href="/docs" class="muted">Docs</a>
           <a href="/security" class="muted">Security</a>
           <a href="/privacy" class="muted">Privacy</a>
