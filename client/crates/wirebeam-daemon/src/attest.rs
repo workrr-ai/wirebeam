@@ -430,7 +430,9 @@ async fn handle_connection_with_peer(
     fallback_control_url: &str,
 ) -> std::io::Result<()> {
     if !peer_ip.is_loopback() {
-        return send_json(&mut stream, 403, "Forbidden", None, r#"{"error":"loopback_only"}"#).await;
+        let res = send_json(&mut stream, 403, "Forbidden", None, r#"{"error":"loopback_only"}"#).await;
+        let _ = stream.shutdown().await;
+        return res;
     }
     let mut buf = Vec::with_capacity(4096);
     let mut temp = [0u8; 2048];
@@ -721,6 +723,7 @@ mod tests {
         });
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(req.as_bytes()).await.unwrap();
+        let _ = client.shutdown().await;
         let mut resp = Vec::new();
         let mut tmp = [0u8; 4096];
         tokio::time::timeout(Duration::from_secs(3), async {
