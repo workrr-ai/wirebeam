@@ -1,7 +1,7 @@
 class Wirebeam < Formula
   desc "Zero-bloat mesh WireGuard VPN built on Rust & Cloudflare"
   homepage "https://wirebeam.io"
-  version "0.2.13"
+  version "0.3.0"
   license "MIT"
 
   on_macos do

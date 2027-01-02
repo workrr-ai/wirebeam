@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: Wirebeam.Wirebeam
-PackageVersion: 0.2.13
+PackageVersion: 0.3.0
 PackageLocale: en-US
 Publisher: Wirebeam
 PublisherUrl: https://wirebeam.io
@@ -26,7 +26,7 @@ Installers:
       - RelativeFilePath: wirebeam.exe
         PortableCommandAlias: wirebeam
     InstallerUrl: https://wirebeam.io/releases/wirebeam-x86_64-pc-windows-msvc.zip
-    # NOTE: Update InstallerSha256 from the v0.2.13 wirebeam-x86_64-pc-windows-msvc.sha256 release artifact before submitting to winget-pkgs.
+    # NOTE: Update InstallerSha256 from the v0.3.0 wirebeam-x86_64-pc-windows-msvc.sha256 release artifact before submitting to winget-pkgs.
     InstallerSha256: 63D52A23372A3D0D003079E70B133814D850945CAF5CA6FCDB8213C3CED7AB2C
 ManifestType: singleton
 ManifestVersion: 1.6.0

@@ -226,11 +226,19 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Verify all desktop targets succeeded
+      - name: Verify all client build jobs succeeded
         shell: bash
         run: |
           if [[ "${{ needs.build.result }}" != "success" ]]; then
             echo "Desktop build matrix result is '${{ needs.build.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
+            exit 1
+          fi
+          if [[ "${{ needs.build-android.result }}" != "success" ]]; then
+            echo "Android build result is '${{ needs.build-android.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
+            exit 1
+          fi
+          if [[ "${{ needs.build-ios.result }}" != "success" ]]; then
+            echo "iOS build result is '${{ needs.build-ios.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
             exit 1
           fi
       - name: Determine release channel
@@ -309,8 +317,13 @@ jobs:
             exit 1
           fi
 
-          # Add optional mobile artifacts (Android APK & iOS XCFramework) when present in R2.
-          for mentry in "android:${P}Wirebeam-android.sha256:${P}Wirebeam-android.apk" "ios:${P}WirebeamFFI-ios.sha256:${P}WirebeamFFI-ios.xcframework.zip"; do
+          # Require mobile artifacts (Android APK & iOS XCFramework) in R2.
+          MOBILE_TARGETS=(
+            "android:${P}Wirebeam-android.sha256:${P}Wirebeam-android.apk"
+            "ios:${P}WirebeamFFI-ios.sha256:${P}WirebeamFFI-ios.xcframework.zip"
+          )
+          MOBILE_COUNT=0
+          for mentry in "${MOBILE_TARGETS[@]}"; do
             MKEY="${mentry%%:*}"
             REST="${mentry#*:}"
             MSHA="${REST%%:*}"
@@ -319,9 +332,21 @@ jobs:
               MHASH="$(awk '{print tolower($1)}' "sha_tmp/${MSHA}")"
               if [[ "$MHASH" =~ ^[0-9a-f]{64}$ ]]; then
                 TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$MKEY" --arg u "${BASE_URL}/${MARCH}" --arg h "$MHASH" '. + {($t): {url: $u, sha256: $h}}')"
+                MOBILE_COUNT=$((MOBILE_COUNT + 1))
+              else
+                echo "Invalid SHA-256 hash in ${MSHA} for ${MKEY}: '${MHASH}'" >&2
+                exit 1
               fi
+            else
+              echo "Required mobile artifact ${MSHA} not found in ${BUCKET}" >&2
+              exit 1
             fi
           done
+
+          if [[ "$MOBILE_COUNT" -ne "${#MOBILE_TARGETS[@]}" ]]; then
+            echo "Expected all ${#MOBILE_TARGETS[@]} mobile release targets in ${BUCKET}, found ${MOBILE_COUNT}; aborting manifest publish." >&2
+            exit 1
+          fi
 
           jq -n \
             --arg version "$VERSION" \

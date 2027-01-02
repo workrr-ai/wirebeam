@@ -20,6 +20,15 @@ if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROI
   fi
 fi
 
+if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+  echo "Error: valid Android NDK directory not found." >&2
+  echo "  ANDROID_HOME=${ANDROID_HOME:-<unset>}" >&2
+  echo "  ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<unset>}" >&2
+  echo "  ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-<unset>}" >&2
+  echo "  ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT:-<unset>}" >&2
+  exit 1
+fi
+
 if ! command -v cargo-ndk >/dev/null 2>&1; then
   echo "Installing cargo-ndk..."
   cargo install cargo-ndk
