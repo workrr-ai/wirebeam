@@ -4,6 +4,7 @@ control-plane/.wrangler.selfhost.local.jsonc
 .dev.vars
 .env
 .env.*
+!.env.selfhost.example
 *.pem
 *.key
 *.p12

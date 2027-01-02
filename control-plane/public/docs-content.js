@@ -652,7 +652,11 @@ export const DOCS_SECTIONS = [
       ${codeBlock(`git clone https://github.com/workrr-ai/wirebeam.git\ncd wirebeam\n./scripts/self-host.sh`)}
       <p class="caption">Creates (or reuses) your D1 database and R2 bucket, writes <code>control-plane/.wrangler.selfhost.local.jsonc</code>, applies migrations, generates a random <code>JWT_SECRET</code>, and deploys the Worker.</p>
 
-      <h4>Option B: Manual Step-by-Step Deploy</h4>
+      <h4>Option B: AI Agent Setup (Claude Code / Codex / Antigravity)</h4>
+      ${codeBlock(`cp .env.selfhost.example .env.selfhost\n# Edit optional custom domain / tunnel / TURN values, then prompt your agent:\n# "Read docs/AGENT-SELF-HOST.md and deploy Wirebeam to my Cloudflare account using .env.selfhost."`)}
+      <p class="caption"><code>.env.selfhost</code> is gitignored. <code>docs/AGENT-SELF-HOST.md</code> guides Claude Code, Codex, or Antigravity to provision D1 &amp; R2, render <code>control-plane/.wrangler.selfhost.local.jsonc</code>, apply migrations, generate <code>JWT_SECRET</code>, configure optional custom domains/tunnels/TURN, and verify <code>/health</code>.</p>
+
+      <h4>Option C: Manual Step-by-Step Deploy</h4>
       ${codeBlock(`cd control-plane && npm ci\nnpx wrangler login\nnpx wrangler d1 create wirebeam\n# Put the returned database_id into control-plane/wrangler.selfhost.jsonc\nnpx wrangler r2 bucket create wirebeam-releases\nnpx wrangler d1 migrations apply wirebeam --remote -c wrangler.selfhost.jsonc\nopenssl rand -hex 32 | npx wrangler secret put JWT_SECRET -c wrangler.selfhost.jsonc\nnpx wrangler deploy -c wrangler.selfhost.jsonc`)}
 
       <h4>Connect Clients, Optional TURN Relay &amp; HTTPS Tunnels</h4>

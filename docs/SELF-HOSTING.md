@@ -54,7 +54,26 @@ WIREBEAM_R2_BUCKET="my-wirebeam-releases" \
 
 ---
 
-## Option B: Manual Step-by-Step Deploy
+## Option B: AI Agent Setup (Claude Code / Codex / Antigravity)
+
+Copy the gitignored environment template at the repo root and let your coding agent run the idempotent setup runbook ([`docs/AGENT-SELF-HOST.md`](AGENT-SELF-HOST.md)):
+
+```sh
+cp .env.selfhost.example .env.selfhost
+# Optional: edit CUSTOM_DOMAIN, DNS_ROOT_DOMAIN, TUNNEL_BASE_DOMAINS, or TURN keys
+```
+
+Then paste this prompt into **Claude Code**, **Codex**, or **Antigravity**:
+
+```text
+Read docs/AGENT-SELF-HOST.md and deploy Wirebeam to my Cloudflare account using .env.selfhost.
+```
+
+The agent provisions or reuses D1 & R2, generates `control-plane/.wrangler.selfhost.local.jsonc`, applies migrations, auto-generates `JWT_SECRET`, deploys the Worker, and verifies `GET /health` returns `"edition": "selfhosted"`.
+
+---
+
+## Option C: Manual Step-by-Step Deploy
 
 If you prefer full manual control over each Wrangler command:
 
