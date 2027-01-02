@@ -3047,7 +3047,7 @@ const WIZ_PRO_FEATURES = [
   { goal: "ai", text: "Wirebeam AI — zero-key proxy for 65 models + tag budgets" },
   { goal: "tunnels", text: "1-click Cloudflare custom tunnel domains + Repair DNS" },
   { goal: "ai", text: "Connect your own Cloudflare account ($0 Wirebeam AI fees)" },
-  { goal: "egress", text: "100 GB/mo hosted TURN relay & tunnel data cap (20x Free)" },
+  { goal: "egress", text: "100 GB/mo fallback TURN relay allowance (20x Free, no overages)" },
   { goal: "egress", text: "Per-device relay analytics, audit logs & CSV/JSON exports" },
 ];
 

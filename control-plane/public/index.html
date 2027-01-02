@@ -523,7 +523,7 @@
                 <li>Unlimited direct WireGuard P2P on all 5 platforms</li>
                 <li>HTTPS Tunnels (<code>*.wirebeam.app</code> &amp; <code>.dev</code>)</li>
                 <li>Unlimited exit nodes &amp; Scoped Static IP Egress</li>
-                <li>5 GB/mo hard-capped relay &amp; tunnel data</li>
+                <li>5 GB/mo fallback relay allowance (P2P &amp; tunnels unlimited)</li>
                 <li>Visual ACLs, Default-Deny, BeamDNS &amp; bulk ops</li>
               </ul>
               <button class="btn full" data-open-auth="start">Start free</button>
@@ -535,7 +535,7 @@
               <div class="price-amount">$20<span>/month &middot; flat</span></div>
               <div class="price-plus-lead">Everything in Free Forever, plus:</div>
               <ul class="price-list">
-                <li><strong>100 GB/mo</strong> hard-capped relay &amp; tunnel data</li>
+                <li><strong>100 GB/mo</strong> fallback relay allowance (no overages)</li>
                 <li><strong>App Gate &amp; OIDC SSO</strong> (Workers &amp; web apps)</li>
                 <li><strong>Custom Tunnel Domains</strong> with auto-TLS</li>
                 <li><strong>Wirebeam AI</strong> (65 models, zero API keys, caps)</li>
@@ -550,7 +550,7 @@
               <div class="price-amount">$99<span>/month &middot; flat</span></div>
               <div class="price-plus-lead">Everything in Hosted Pro, plus:</div>
               <ul class="price-list">
-                <li><strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data</li>
+                <li><strong>500 GB/mo</strong> fallback relay allowance (no overages)</li>
                 <li><strong>CSV Bulk Provisioning &amp; IPAM</strong> pools</li>
                 <li><strong>8-Target IaC &amp; MDM Snippets</strong> (K8s, Terraform, MDM)</li>
                 <li><strong>Quarantine &amp; Auto-Hygiene</strong> policies</li>
@@ -584,7 +584,7 @@
 
             <div class="card relay-explainer-card">
               <div class="row between" style="flex-wrap:wrap;gap:8px;">
-                <span class="badge accent">Hard-capped &middot; Zero surprise bills</span>
+                <span class="badge accent">Predictable flat pricing &middot; $0 overages</span>
                 <span class="muted" style="font-size:0.8rem;">What 100 GB covers</span>
               </div>
               <div class="relay-stats-row">
@@ -593,7 +593,7 @@
                 <div><strong style="color:var(--ok-ink);">Unlimited</strong><span>Direct P2P (0 GB)</span></div>
               </div>
               <p class="muted" style="margin:0;font-size:0.86rem;line-height:1.5;">
-                Hit the cap? Relay pauses cleanly until renewal&mdash;direct P2P and BYO static IPs keep running.
+                Hit the monthly relay allowance? Only TURN relay fallback pauses until renewal&mdash;direct P2P, HTTPS tunnels, and static IP egress keep running.
               </p>
             </div>
           </div>
@@ -1962,7 +1962,7 @@
                 </div>
                 <ul class="wizard-pro-list">
                   <li><span>&#10003;</span><span>Unlimited users, devices &amp; direct P2P</span></li>
-                  <li><span>&#10003;</span><span>5 GB/mo hosted relay &amp; tunnel cap</span></li>
+                  <li><span>&#10003;</span><span>5 GB/mo fallback relay allowance (no overages)</span></li>
                   <li><span>&#10003;</span><span>Network-scoped <code>*.wirebeam.app/.dev</code> tunnels</span></li>
                   <li><span>&#10003;</span><span>Free email &amp; webhook alerts</span></li>
                 </ul>

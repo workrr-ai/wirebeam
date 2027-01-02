@@ -2,7 +2,7 @@
 
 Complete installation, service management, updating, firewall, and uninstall instructions for every supported platform.
 
-> **Fastest path:** Try Wirebeam free at **[wirebeam.io](https://wirebeam.io)** (unlimited users & devices free, 5 GB/mo hard-capped relay, no credit card) or deploy your own unlimited MIT control plane with **[`docs/SELF-HOSTING.md`](SELF-HOSTING.md)**. See also: **[Static Egress & Exit Nodes](STATIC-EGRESS.md)** · **[Wirebeam AI](MESH-AI.md)** · **[Mobile Clients](MOBILE.md)**.
+> **Fastest path:** Try Wirebeam free at **[wirebeam.io](https://wirebeam.io)** (unlimited users & devices free, 5 GB/mo fallback relay, no credit card) or deploy your own unlimited MIT control plane with **[`docs/SELF-HOSTING.md`](SELF-HOSTING.md)**. See also: **[Static Egress & Exit Nodes](STATIC-EGRESS.md)** · **[Wirebeam AI](MESH-AI.md)** · **[Mobile Clients](MOBILE.md)**.
 
 ---
 

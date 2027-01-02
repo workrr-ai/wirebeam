@@ -1,7 +1,6 @@
 import { authenticateRequest, extractCookieToken, readJwtSecret, readJwtSecrets } from "./auth";
 import { resolveEdition } from "./edition";
 import { signJwt, verifyJwt } from "./crypto";
-import { currentMonthKey, recordTurnBytes } from "./turn";
 import {
   FREE_LIMITS,
   type AuthClaims,
@@ -89,7 +88,6 @@ export type TunnelJoinedRow = {
   cidr_prefix: string;
   owner_sub_status?: string | null;
   owner_turn_quota_bytes?: number | null;
-  owner_turn_used_bytes?: number | null;
 };
 
 export function rowToTunnel(
@@ -554,16 +552,14 @@ async function lookupTunnelBySlug(db: D1Database, slug: string, domain: string):
     .prepare(
       `SELECT t.*, n.owner_user_id, n.do_id, n.cidr_prefix,
               s.status AS owner_sub_status,
-              s.turn_quota_bytes AS owner_turn_quota_bytes,
-              COALESCE(tu.estimated_bytes, 0) AS owner_turn_used_bytes
+              s.turn_quota_bytes AS owner_turn_quota_bytes
        FROM tunnels t
        JOIN networks n ON n.id = t.network_id
        LEFT JOIN subscriptions s ON s.user_id = n.owner_user_id
-       LEFT JOIN turn_usage tu ON tu.user_id = n.owner_user_id AND tu.month_key = ?
        WHERE t.slug = ? AND t.domain = ?
        LIMIT 1`,
     )
-    .bind(currentMonthKey(), normSlug, normDomain)
+    .bind(normSlug, normDomain)
     .first<TunnelJoinedRow>();
 }
 
@@ -673,16 +669,14 @@ export async function handleCustomDomainTunnelIngress(
   const tunnel = await env.DB.prepare(
     `SELECT t.*, n.owner_user_id, n.do_id, n.cidr_prefix,
             s.status AS owner_sub_status,
-            s.turn_quota_bytes AS owner_turn_quota_bytes,
-            COALESCE(tu.estimated_bytes, 0) AS owner_turn_used_bytes
+            s.turn_quota_bytes AS owner_turn_quota_bytes
      FROM tunnels t
      JOIN networks n ON n.id = t.network_id
      LEFT JOIN subscriptions s ON s.user_id = n.owner_user_id
-     LEFT JOIN turn_usage tu ON tu.user_id = n.owner_user_id AND tu.month_key = ?
      WHERE t.custom_hostname = ?
      LIMIT 1`,
   )
-    .bind(currentMonthKey(), hostname)
+    .bind(hostname)
     .first<TunnelJoinedRow>();
   if (!tunnel) return null;
   if (tunnel.enabled !== 1) {
@@ -788,21 +782,11 @@ async function proxyTunnelRequest(
     authedUserId = verified.sub;
   }
 
-  // Step 3: Hosted edition quota & suspension check (shares monthly relay cap; loaded via lookup JOIN).
+  // Step 3: Hosted edition suspension check (HTTPS tunnels are unmetered and governed by fair-use request/concurrency limits, not the TURN relay allowance).
   const { edition } = resolveEdition(env);
   if (edition === "hosted") {
     if (tunnel.owner_sub_status === "suspended") {
       return renderTunnelError(403, "Account Suspended", "This tunnel's owner account is suspended.", request);
-    }
-    const quotaBytes = tunnel.owner_turn_quota_bytes ?? FREE_LIMITS.turn_quota_bytes;
-    const usedBytes = Number(tunnel.owner_turn_used_bytes ?? 0);
-    if (usedBytes >= quotaBytes) {
-      return renderTunnelError(
-        429,
-        "Monthly Data Cap Reached",
-        "Monthly relay & tunnel data cap reached. Direct P2P WireGuard still works normally.",
-        request,
-      );
     }
   }
 
@@ -876,20 +860,6 @@ async function proxyTunnelRequest(
     headers: forwardHeaders,
     body: bodyBytes,
   });
-
-  if (edition === "hosted" && proxyRes.bytes_tx + proxyRes.bytes_rx > 0) {
-    try {
-      await recordTurnBytes(env.DB, {
-        owner_user_id: tunnel.owner_user_id,
-        network_id: tunnel.network_id,
-        node_id: tunnel.node_id,
-        tx_delta: proxyRes.bytes_tx,
-        rx_delta: proxyRes.bytes_rx,
-      });
-    } catch {
-      // Non-fatal metering error should not drop an already-completed response.
-    }
-  }
 
   if (!proxyRes.ok) {
     const title =

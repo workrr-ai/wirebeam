@@ -289,7 +289,7 @@ export const DOCS_SECTIONS = [
         </div>
         <div class="docs-kv">
           <strong>Limits &amp; Quota</strong>
-          <p class="muted">Up to <strong>10 MiB</strong> request body and <strong>15 MiB</strong> response body. Hosted Cloud tunnel traffic shares your monthly relay allowance (<strong>5 GB/mo</strong> Free, <strong>100 GB/mo</strong> Pro, <strong>500 GB/mo</strong> Fleet Ops); unlimited on Self-Hosted.</p>
+          <p class="muted">Up to <strong>10 MiB</strong> request body and <strong>15 MiB</strong> response body. Hosted Cloud HTTPS tunnels are unmetered (governed by fair-use request &amp; concurrency limits and never count against your monthly TURN relay allowance); unlimited on Self-Hosted.</p>
         </div>
         <div class="docs-kv">
           <strong>Security Guardrails</strong>
@@ -347,11 +347,11 @@ export const DOCS_SECTIONS = [
       <div class="docs-kv-grid">
         <div class="docs-kv">
           <strong>Hosted Free</strong>
-          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>5 GB/month</strong> hard-capped hosted relay allowance (resets monthly, UTC).</p>
+          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>5 GB/month</strong> fallback TURN relay allowance (resets monthly, UTC; direct P2P and HTTPS tunnels are unmetered).</p>
         </div>
         <div class="docs-kv">
           <strong>Hosted Relay Pro ($20/mo) &amp; Fleet Ops ($99/mo)</strong>
-          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>100 GB/month</strong> (Pro) or <strong>500 GB/month</strong> (Fleet Ops) hard-capped hosted relay allowance—no surprise overage bills. Track live usage in the compact sidebar relay meter.</p>
+          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>100 GB/month</strong> (Pro) or <strong>500 GB/month</strong> (Fleet Ops) fallback TURN relay allowance—no surprise overage bills. Track live usage in the compact sidebar relay meter.</p>
         </div>
       </div>
       <div class="docs-callout note">
@@ -634,7 +634,7 @@ export const DOCS_SECTIONS = [
     keywords: "fleet fleet ops enterprise 99 500gb quarantine hygiene stale prune ipam pools reservations csv preprovision ansible terraform gitops api tokens webhooks hmac pill selectors beamdns billing org sso entra okta google workspace scim saml siem",
     cta: { label: "Open Fleet Ops", tab: "fleet" },
     render: () => `
-      <p class="muted"><strong>Wirebeam Fleet Ops ($99/mo flat)</strong> includes <strong>everything in Hosted Relay Pro</strong> (Wirebeam AI, SSO Apps / Device Gate, Custom Tunnel Domains, BYO Cloudflare, and Pro Reports &amp; Audit Logs), keeps unlimited users, unlimited devices, and zero per-seat tax, and adds B2B fleet automation plus <strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5× Pro). Basic multi-select bulk actions (approve, revoke, tag via Tag Picker, extend/disable expiry, delete) and CSV/JSON/SSH Config exports are included <strong>free for everyone</strong> in MIT Core.</p>
+      <p class="muted"><strong>Wirebeam Fleet Ops ($99/mo flat)</strong> includes <strong>everything in Hosted Relay Pro</strong> (Wirebeam AI, SSO Apps / Device Gate, Custom Tunnel Domains, BYO Cloudflare, and Pro Reports &amp; Audit Logs), keeps unlimited users, unlimited devices, and zero per-seat tax, and adds B2B fleet automation plus <strong>500 GB/mo</strong> fallback TURN relay allowance (5× Pro, no overages). Basic multi-select bulk actions (approve, revoke, tag via Tag Picker, extend/disable expiry, delete) and CSV/JSON/SSH Config exports are included <strong>free for everyone</strong> in MIT Core.</p>
       <div class="docs-kv-grid">
         <div class="docs-kv">
           <strong>Quarantine &amp; Auto-Hygiene</strong>

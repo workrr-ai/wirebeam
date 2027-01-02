@@ -455,9 +455,9 @@ describe("Wirebeam HTTPS Tunnels", () => {
     expect(fwdCookie).toContain("app_pref=dark");
     expect(capturedHeaders.some(([k, v]) => k.toLowerCase() === "x-wirebeam-user" && v === owner.user_id)).toBe(true);
 
-    // Ensure hosted metering incremented turn_usage.estimated_bytes
+    // Ensure hosted HTTPS tunnels are unmetered and do not decrement turn_usage.estimated_bytes
     const usage = await getMonthlyTurnUsage(env.DB, owner.user_id, currentMonthKey());
-    expect(usage.estimated_bytes).toBeGreaterThanOrEqual("hello chunked world".length);
+    expect(usage.estimated_bytes).toBe(0);
 
     // 8. Public mode allows unauthenticated requests
     await apiJson(`/v1/networks/${netId}/tunnels/${tunnelId}`, {
@@ -469,15 +469,16 @@ describe("Wirebeam HTTPS Tunnels", () => {
     expect(publicRes.status).toBe(200);
     expect(await publicRes.text()).toBe("hello chunked world");
 
-    // 9. Exhaust monthly quota -> 429
+    // 9. Exhaust monthly TURN relay allowance -> HTTPS tunnels keep working
     const monthKey = currentMonthKey();
     await env.DB.prepare(
-      "UPDATE turn_usage SET estimated_bytes = 999999999999 WHERE user_id = ? AND month_key = ?",
+      "INSERT OR REPLACE INTO turn_usage (user_id, month_key, credentials_issued, estimated_bytes, updated_at) VALUES (?, ?, 1, 999999999999, ?)",
     )
-      .bind(owner.user_id, monthKey)
+      .bind(owner.user_id, monthKey, Date.now())
       .run();
-    const cappedRes = await fetchWorker(`https://${tunnelHost}/over-quota`);
-    expect(cappedRes.status).toBe(429);
+    const stillOkRes = await fetchWorker(`https://${tunnelHost}/over-quota`);
+    expect(stillOkRes.status).toBe(200);
+    expect(await stillOkRes.text()).toBe("hello chunked world");
 
     ws.close(1000, "done");
   });

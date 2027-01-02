@@ -39,7 +39,7 @@
         <ul>
           <li>Engage in illegal activity, fraud, infringement of third-party rights, or unlawful surveillance.</li>
           <li>Conduct network attacks, denial-of-service (DDoS) attacks, unauthorized scanning, exploitation, spam, phishing, or distribution of malware.</li>
-          <li>Circumvent or attempt to bypass hard-capped TURN relay or HTTPS tunnel quotas, authentication controls, tag budgets, or rate limits.</li>
+          <li>Circumvent or attempt to bypass TURN relay allowances, HTTPS tunnel fair-use limits, authentication controls, tag budgets, or rate limits.</li>
           <li>Host abusive, deceptive, or illegal content through public HTTPS tunnels or custom tunnel domains.</li>
           <li>Resell hosted TURN relay, HTTPS tunnel, or Wirebeam AI capacity without our prior written authorization.</li>
         </ul>
@@ -47,12 +47,12 @@
         <h2>4. Plans, Pricing, Billing &amp; Cancellation</h2>
         <p>All hosted plans include unlimited users, unlimited devices, and unlimited direct peer-to-peer WireGuard traffic (direct P2P consumes 0 GB of relay quota):</p>
         <ul>
-          <li><strong>Hosted Free ($0/month):</strong> 5 GB/month of hard-capped TURN relay and HTTPS tunnel data, visual ACLs, Default-Deny Zero-Trust, BeamDNS, unlimited exit nodes and Static IP Egress, HTTPS Tunnels (<code>*.wirebeam.app</code> / <code>*.wirebeam.dev</code>), and Bulk Device Management &amp; CSV/JSON/SSH Config exports.</li>
-          <li><strong>Hosted Pro ($20/month flat, billed via Stripe):</strong> Everything in Free, plus 100 GB/month of hard-capped TURN relay and HTTPS tunnel data, App Gate &amp; OIDC SSO, Custom Tunnel Domains, Wirebeam AI, Bring-Your-Own Cloudflare (BYOC), Pro Reports, 90-day audit logs, and CSV/JSON exports.</li>
-          <li><strong>Hosted Fleet Ops ($99/month flat, billed via Stripe):</strong> Everything in Pro, plus 500 GB/month of hard-capped TURN relay and HTTPS tunnel data, CSV Bulk Pre-Provisioning &amp; IPAM, 8-target deploy snippets, Bulk Quarantine &amp; Auto-Hygiene, IaC/GitOps Sync, Scoped API Tokens, Signed Webhooks, and Org-Enforced OIDC SSO.</li>
+          <li><strong>Hosted Free ($0/month):</strong> 5 GB/month fallback TURN relay allowance (no overages), visual ACLs, Default-Deny Zero-Trust, BeamDNS, unlimited exit nodes and Static IP Egress, fair-use HTTPS Tunnels (<code>*.wirebeam.app</code> / <code>*.wirebeam.dev</code>), and Bulk Device Management &amp; CSV/JSON/SSH Config exports.</li>
+          <li><strong>Hosted Pro ($20/month flat, billed via Stripe):</strong> Everything in Free, plus 100 GB/month fallback TURN relay allowance (no overages), App Gate &amp; OIDC SSO, Custom Tunnel Domains, Wirebeam AI, Bring-Your-Own Cloudflare (BYOC), Pro Reports, 90-day audit logs, and CSV/JSON exports.</li>
+          <li><strong>Hosted Fleet Ops ($99/month flat, billed via Stripe):</strong> Everything in Pro, plus 500 GB/month fallback TURN relay allowance (no overages), CSV Bulk Pre-Provisioning &amp; IPAM, 8-target deploy snippets, Bulk Quarantine &amp; Auto-Hygiene, IaC/GitOps Sync, Scoped API Tokens, Signed Webhooks, and Org-Enforced OIDC SSO.</li>
           <li><strong>Enterprise:</strong> Custom limits, SSO, Data Processing Addendum (DPA), and Service Level Agreements (SLAs) negotiated separately via <a href="mailto:enterprise@wirebeam.io">enterprise@wirebeam.io</a>.</li>
         </ul>
-        <p><strong>Hard Caps &amp; No Surprise Overages:</strong> If your network reaches its monthly relay and HTTPS tunnel quota, relayed egress pauses cleanly until the next billing cycle (or plan upgrade) while direct peer-to-peer WireGuard traffic and self-managed static IP egress continue uninterrupted.</p>
+        <p><strong>Relay Allowances &amp; No Surprise Overages:</strong> If your network reaches its monthly TURN relay allowance, only relayed fallback pauses cleanly until the next billing cycle (or plan upgrade) while direct peer-to-peer WireGuard traffic, HTTPS tunnels, and self-managed static IP egress continue uninterrupted.</p>
         <p><strong>Renewals, Cancellation &amp; Refunds:</strong> Paid subscriptions renew monthly and are billed in advance in USD via Stripe (excluding applicable taxes). You may cancel anytime from the Billing portal; cancellations and downgrades take effect at the end of the current paid billing period. Except where required by applicable law, subscription fees are non-refundable and we do not provide prorated credits for partial months.</p>
 
         <h2>5. Wirebeam AI &amp; BYO Cloudflare (BYOC) Addendum</h2>

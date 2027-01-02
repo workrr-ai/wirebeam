@@ -71,7 +71,7 @@ Attach your own Cloudflare domain (e.g. `app.yourdomain.com`) to any HTTPS Tunne
 ## Architecture & Limits
 
 1. Inbound HTTPS requests terminate at Cloudflare's edge (Universal SSL) on the matching wildcard Worker route.
-2. The Worker validates access mode (and quota on Hosted Cloud), then forwards the request over the target device's **existing outbound control WebSocket** (`NetworkDO` → `client/crates/wirebeam-daemon/src/tunnel.rs`) in **256 KiB chunks**.
+2. The Worker validates access mode, then forwards the request over the target device's **existing outbound control WebSocket** (`NetworkDO` → `client/crates/wirebeam-daemon/src/tunnel.rs`) in **256 KiB chunks**.
 3. `wirebeam-daemon` executes the HTTP/HTTPS request locally against the configured target and streams the response back through the edge.
 
 | Limit | Value |
@@ -79,7 +79,7 @@ Attach your own Cloudflare domain (e.g. `app.yourdomain.com`) to any HTTPS Tunne
 | **Max request body** | **10 MiB** (`413 Payload Too Large` above limit) |
 | **Max response body** | **15 MiB** |
 | **Private session TTL** | **12 hours** (`__Host-wb_tunnel` cookie; 60s auth handoff) |
-| **Hosted Cloud quota** | Shares monthly hosted relay cap (**5 GB/mo** Free, **100 GB/mo** Pro) |
+| **Hosted Cloud bandwidth** | Unmetered (fair-use request & concurrency limits; does not count against monthly TURN relay allowance) |
 | **Self-Hosted quota** | Unlimited |
 
 ---

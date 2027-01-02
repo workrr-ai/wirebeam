@@ -26,7 +26,7 @@ A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual r
 
 ## Pricing & Plans
 
-**Unlimited users, unlimited devices, unlimited direct P2P WireGuard, zero per-seat tax, and hard-capped relay data only.**
+**Unlimited users, unlimited devices, unlimited direct P2P WireGuard, zero per-seat tax, and fallback relay allowances with no overages.**
 
 | | Self-Hosted (MIT) | Hosted Free | Hosted Relay Pro | Hosted Fleet Ops | Enterprise |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -37,13 +37,13 @@ A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual r
 | **Exit Nodes** | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* | Unlimited *(your own devices)* |
 | **Static Egress & Scoped CIDR Routes** | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included (`exit.sh`, AWS CFN, CIDR) | Included + custom |
 | **Wirebeam AI** | — *(Wirebeam Cloud Pro+)* | — | Opt-in, 65 models (credits or BYOC) | Opt-in, 65 models (credits or BYOC) | Custom policies & limits |
-| **HTTPS Tunnels** | Included *(your `TUNNEL_BASE_DOMAINS`)* | `*.wirebeam.app` / `.dev` (5 GB cap) | `*.wirebeam.app` / `.dev` | `*.wirebeam.app` / `.dev` | Custom domains & quotas |
+| **HTTPS Tunnels** | Included *(your `TUNNEL_BASE_DOMAINS`)* | `*.wirebeam.app` / `.dev` (fair-use) | `*.wirebeam.app` / `.dev` | `*.wirebeam.app` / `.dev` | Custom domains & quotas |
 | **Custom Tunnel Domains & BYO Cloudflare (BYOC)** | — *(Wirebeam Cloud Pro+)* | — | Included (`app.yourdomain.com`, $0 AI fee) | Included (`app.yourdomain.com`, $0 AI fee) | Custom domains & quotas |
 | **SSO Apps (OIDC & Device Gate)** | — *(Wirebeam Cloud Pro+)* | — | Included (`ES256`, PKCE `S256`, App Gate) | Included + Org OIDC SSO | Custom claims & SLA |
 | **Fleet Automation (IPAM, Quarantine, GitOps, API)** | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | **Full Fleet Ops** (IPAM, Quarantine, Hygiene, IaC, API Tokens, Webhooks, Org SSO) | Full + SCIM/SAML/SIEM |
 | **Reports, Audit Logs & Exports** | Audit Log API included (`GET /v1/networks/:id/audit-logs`, Owner/Admin); Pro reports/exports exclusive to Cloud Pro+ | Basic summary *(via Cloud)* | Full Pro reports, audit logs & CSV/JSON | Full Pro reports, audit logs & CSV/JSON | Custom audit & SLA |
 | **Alerts & Notifications** | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON + HMAC | Custom routing |
-| **Hosted Relay Fallback (TURN)** | Optional own Cloudflare TURN keys | **5 GB/mo** hard-capped | **100 GB/mo** hard-capped | **500 GB/mo** hard-capped | Custom relay quotas |
+| **Hosted Relay Fallback (TURN)** | Optional own Cloudflare TURN keys | **5 GB/mo** allowance *(no overages)* | **100 GB/mo** allowance *(no overages)* | **500 GB/mo** allowance *(no overages)* | Custom relay quotas |
 | **Networks & Approval** | Unlimited self-hosted | 1 network + device approval | Managed networks + device approval | Managed networks + IPAM profiles | Custom |
 | **Access Rules (ACLs)** | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual + GitOps JSON sync | Custom policy + audit |
 | **Key Expiry & Management** | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + auto-hygiene pruning | Enterprise roadmap / custom contract *(upstream SSO/SAML, SCIM, dedicated SLA)* |
@@ -60,7 +60,7 @@ Tailscale is built for large enterprises. Wirebeam is built for developers, home
 
 | Feature | Wirebeam | Tailscale |
 | :--- | :--- | :--- |
-| **10-person team cost** | **$0/mo** (unlimited users, 5 GB relay) or **$20/mo** (100 GB hard-capped relay) | $80/mo ($8/user/mo Standard) |
+| **10-person team cost** | **$0/mo** (unlimited users, 5 GB relay) or **$20/mo** (100 GB fallback relay, no overages) | $80/mo ($8/user/mo Standard) |
 | **Self-hosting** | **1-click Cloudflare deploy (MIT, unlimited)** | Closed source (requires third-party Headscale) |
 | **Access rules (ACLs)** | **Visual rule builder + Default-Deny Zero-Trust** | Manual HuJSON policy file |
 | **Static Egress & Scoped Routes** | **BYO-Cloud `exit.sh`, AWS CFN & CIDR routes** | Manual subnet router / exit config |
@@ -268,7 +268,7 @@ See **[`docs/SSO-APPS.md`](docs/SSO-APPS.md)** for endpoints, claims, and polici
 
 ## Wirebeam Fleet Ops ($99/mo Flat)
 
-Self-serve B2B fleet management that includes **everything in Hosted Relay Pro** (Wirebeam AI, SSO Apps / Device Gate, Custom Tunnel Domains, BYO Cloudflare, and Pro Reports & Audit Logs), keeps **unlimited users, unlimited devices, and zero per-seat tax**, and adds **500 GB/mo** hard-capped relay & tunnel data (5× Pro):
+Self-serve B2B fleet management that includes **everything in Hosted Relay Pro** (Wirebeam AI, SSO Apps / Device Gate, Custom Tunnel Domains, BYO Cloudflare, and Pro Reports & Audit Logs), keeps **unlimited users, unlimited devices, and zero per-seat tax**, and adds **500 GB/mo** fallback relay allowance (5× Pro, no overages):
 
 - **Device Quarantine & Auto-Hygiene:** Isolate compromised nodes to admin peers only, auto-prune stale/ephemeral devices, and set minimum client versions.
 - **IPAM & Enrollment Profiles:** Subnet IP pools, static reservations, CSV pre-provisioning, collision policies, and 8-target deploy snippets (`shell`, `cloud_init`, `docker`, `k8s`, `ansible`, `terraform`, `macos_mdm`, `windows_mdm`).

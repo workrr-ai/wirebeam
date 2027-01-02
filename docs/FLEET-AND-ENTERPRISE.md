@@ -6,7 +6,7 @@ Wirebeam keeps **unlimited users, unlimited devices, and zero per-seat tax** acr
 
 ## Tier Ladder
 
-| Tier | `subscriptions.tier` | Price | Hosted Relay Cap | Where Served |
+| Tier | `subscriptions.tier` | Price | Hosted Relay Allowance | Where Served |
 | :--- | :--- | :--- | :--- | :--- |
 | **Self-Hosted (MIT)** | `selfhosted` | **$0 forever** | Own TURN | Public `wirebeam/control-plane` |
 | **Hosted Free** | `free` | **$0/mo** | 5 GB/mo | Core + `wirebeam-cloud` |
