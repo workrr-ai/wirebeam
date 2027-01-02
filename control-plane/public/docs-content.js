@@ -181,7 +181,7 @@ export const DOCS_SECTIONS = [
         </div>
       </div>
       <div class="docs-callout tip">
-        <strong>Quick copy:</strong> In the <strong>Devices</strong> table, click any Private IP pill or BeamDNS hostname to copy it straight to your clipboard.
+        <strong>Quick copy &amp; bulk actions:</strong> In the <strong>Devices</strong> table, click any Private IP pill or BeamDNS hostname to copy it straight to your clipboard. Use row checkboxes (or Select All) for bulk approve, revoke, tagging with the unified <strong>Tag Picker</strong>, key expiry updates, and delete—plus the clickable <strong>Fleet Version Strip</strong> and CSV/JSON/SSH Config exports.
       </div>
     `,
   },
@@ -250,7 +250,7 @@ export const DOCS_SECTIONS = [
         </div>
         <div class="docs-kv">
           <strong>Limits &amp; Quota</strong>
-          <p class="muted">Up to <strong>10 MiB</strong> request body and <strong>15 MiB</strong> response body. Hosted Cloud tunnel traffic shares your monthly relay allowance (<strong>5 GB/mo</strong> Free, <strong>100 GB/mo</strong> Pro, <strong>500 GB/mo</strong> Fleet); unlimited on Self-Hosted.</p>
+          <p class="muted">Up to <strong>10 MiB</strong> request body and <strong>15 MiB</strong> response body. Hosted Cloud tunnel traffic shares your monthly relay allowance (<strong>5 GB/mo</strong> Free, <strong>100 GB/mo</strong> Pro, <strong>500 GB/mo</strong> Fleet Ops); unlimited on Self-Hosted.</p>
         </div>
         <div class="docs-kv">
           <strong>Security Guardrails</strong>
@@ -311,8 +311,8 @@ export const DOCS_SECTIONS = [
           <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>5 GB/month</strong> hard-capped hosted relay allowance (resets monthly, UTC).</p>
         </div>
         <div class="docs-kv">
-          <strong>Hosted Relay Pro ($20/mo) &amp; Fleet ($99/mo)</strong>
-          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>100 GB/month</strong> (Pro) or <strong>500 GB/month</strong> (Fleet) hard-capped hosted relay allowance—no surprise overage bills.</p>
+          <strong>Hosted Relay Pro ($20/mo) &amp; Fleet Ops ($99/mo)</strong>
+          <p class="muted">Unlimited users, unlimited devices, unlimited direct P2P, and a <strong>100 GB/month</strong> (Pro) or <strong>500 GB/month</strong> (Fleet Ops) hard-capped hosted relay allowance—no surprise overage bills. Track live usage in the compact sidebar relay meter.</p>
         </div>
       </div>
       <div class="docs-callout note">
@@ -334,7 +334,7 @@ export const DOCS_SECTIONS = [
         <table>
           <thead><tr><th>Field</th><th>Values / Format</th><th>Notes</th></tr></thead>
           <tbody>
-            <tr><td><strong>From tag</strong></td><td><code>*</code> or tag (e.g. <code>dev</code>, <code>ci</code>)</td><td>Matches the source device's tag list. Assign tags via Setup Keys or bulk tagging in Wirebeam AI Tag Policies.</td></tr>
+            <tr><td><strong>From tag</strong></td><td><code>*</code> or tag (e.g. <code>dev</code>, <code>ci</code>)</td><td>Matches the source device's tag list. Assign tags with the unified <strong>Tag Picker</strong> across Devices, Access Rules, Setup Keys, SSO Apps, Wirebeam AI, and Fleet Ops.</td></tr>
             <tr><td><strong>To tag</strong></td><td><code>*</code> or tag (e.g. <code>staging</code>, <code>db</code>)</td><td>Matches the destination device's tag list.</td></tr>
             <tr><td><strong>Protocol</strong></td><td><code>any</code>, <code>tcp</code>, <code>udp</code>, <code>icmp</code></td><td>Use <code>icmp</code> for ping checks, <code>tcp</code> for SSH/HTTP/SQL.</td></tr>
             <tr><td><strong>Port or range</strong></td><td><code>*</code>, <code>22</code>, <code>5432</code>, <code>8000-8080</code></td><td>Single port, inclusive range, or wildcard <code>*</code>.</td></tr>
@@ -369,7 +369,7 @@ export const DOCS_SECTIONS = [
     keywords: "sso apps oidc oauth openid device gate vpn-only full sso es256 pkce s256 jwks attest 41823 safari preferred_username username invite tags exempt",
     cta: { label: "Open SSO Apps", tab: "apps" },
     render: () => `
-      <p class="muted">Turn Wirebeam into a standard <strong>OpenID Connect 1.0</strong> provider in <strong>Dashboard → SSO Apps</strong>. Require a live, approved Wirebeam device (and optional tags) before any web app grants access. Included on <strong>Hosted Pro ($20/mo flat, unlimited users)</strong>.</p>
+      <p class="muted">Turn Wirebeam into a standard <strong>OpenID Connect 1.0</strong> provider in <strong>Dashboard → SSO Apps</strong>. Require a live, approved Wirebeam device (and optional tags) before any web app grants access. Included on <strong>Hosted Relay Pro ($20/mo)</strong> and <strong>Hosted Fleet Ops ($99/mo)</strong> — unlimited users.</p>
       <div class="docs-kv-grid">
         <div class="docs-kv">
           <strong>Device Gate vs. Full SSO</strong>
@@ -377,7 +377,7 @@ export const DOCS_SECTIONS = [
         </div>
         <div class="docs-kv">
           <strong>Policies &amp; Exemptions</strong>
-          <p class="muted">Require <code>any</code> or <code>all</code> specified device tags, enforce <code>require_online</code>, exempt specific emails or <code>@usernames</code>, and choose whether network admins require a connected device. Rotate client secrets anytime.</p>
+          <p class="muted">Require <code>any</code> or <code>all</code> specified device tags (selected with the unified <strong>Tag Picker</strong>), enforce <code>require_online</code>, exempt specific emails or <code>@usernames</code>, and choose whether network admins require a connected device. Rotate client secrets anytime.</p>
         </div>
         <div class="docs-kv">
           <strong>Endpoints &amp; Signing</strong>
@@ -412,7 +412,7 @@ export const DOCS_SECTIONS = [
         </div>
         <div class="docs-kv">
           <strong>Pre-approved &amp; Tag Inheritance</strong>
-          <p class="muted">Pre-approved keys skip manual review in <strong>Devices</strong>. Comma-separated tags (e.g. <code>server, staging</code>) are attached automatically so Access Rules and Wirebeam AI policies apply from packet #1.</p>
+          <p class="muted">Pre-approved keys skip manual review in <strong>Devices</strong>. Attach tags with the unified <strong>Tag Picker</strong> (e.g. <code>server</code>, <code>staging</code>) so Access Rules, SSO Apps, and Wirebeam AI policies apply from packet #1.</p>
         </div>
         <div class="docs-kv">
           <strong>One-Line Install + Join</strong>
@@ -430,15 +430,15 @@ export const DOCS_SECTIONS = [
     keywords: "wirebeam ai mesh ai binding openai anthropic claude gpt gemini grok workers ai deepseek kimi llama deepgram whisper embeddings stt chat completions wallet credits tag policy rpm workload fallback",
     cta: { label: "Open Wirebeam AI", tab: "ai" },
     render: () => `
-      <p class="muted">Opt-in and <strong>off by default</strong>. When enabled, approved devices resolve <code>ai.&lt;network&gt;.wirebeam.io</code> locally via BeamDNS to <code>wirebeam-daemon</code>'s local-only HTTP proxy (never public DNS). Apps call standard OpenAI endpoints with zero API keys on disk—the daemon strips caller auth headers and attaches the device JWT automatically.</p>
+      <p class="muted">Opt-in and <strong>off by default</strong> (located in the <strong>Networking &amp; AI</strong> section of the sidebar). When enabled, approved devices resolve <code>ai.&lt;network&gt;.wirebeam.io</code> locally via BeamDNS to <code>wirebeam-daemon</code>'s local-only HTTP proxy (never public DNS). Apps call standard OpenAI endpoints with zero API keys on disk—the daemon strips caller auth headers and attaches the device JWT automatically.</p>
       <div class="docs-kv-grid">
         <div class="docs-kv">
-          <strong>Hosted Relay Pro ($20/mo)</strong>
+          <strong>Hosted Relay Pro ($20/mo) &amp; Fleet Ops ($99/mo)</strong>
           <p class="muted"><strong>Wirebeam Credits:</strong> 0% token markup (exact Cloudflare rates) + transparent <strong>5%</strong> checkout processing fee (<code>+$10</code>, <code>+$25</code>, <code>+$100</code>), hard-stopped at <code>$0.00</code>. <strong>Your Cloudflare (BYOC):</strong> Configure once in <strong>Settings → Cloudflare Account</strong> (shared with Custom Tunnel Domains; no Gateway ID required) for <strong>$0 Wirebeam AI fees</strong>.</p>
         </div>
         <div class="docs-kv">
-          <strong>Wirebeam Cloud Pro Exclusive</strong>
-          <p class="muted">Wirebeam AI (including Tag AI Policies, per-model RPM limits, prepaid credits, and BYO Cloudflare) is exclusive to <strong>Wirebeam Cloud Pro</strong>.</p>
+          <strong>Wirebeam Cloud Pro &amp; Fleet Ops</strong>
+          <p class="muted">Available on <strong>Hosted Relay Pro ($20/mo)</strong> and <strong>Hosted Fleet Ops ($99/mo)</strong>, including Tag AI Policies, per-model RPM limits, prepaid credits, and BYO Cloudflare.</p>
         </div>
       </div>
       <h4>Drop-In OpenAI SDK &amp; CLI</h4>
@@ -590,28 +590,28 @@ export const DOCS_SECTIONS = [
     id: "fleet",
     anchor: "fleet",
     category: "operations",
-    title: "Wirebeam Fleet ($99/mo) & Enterprise",
-    summary: "Self-serve flat-rate Fleet management: 500 GB/mo relay, Quarantine Mode, Auto-Hygiene, IPAM, 8-target Deploy Snippets, IaC/GitOps, Scoped API Tokens, Signed Webhooks & Org OIDC SSO.",
-    keywords: "fleet enterprise 99 500gb quarantine hygiene stale prune ipam pools reservations csv preprovision ansible terraform gitops api tokens webhooks hmac org sso entra okta google workspace scim saml siem",
-    cta: { label: "Open Console", tab: "devices" },
+    title: "Wirebeam Fleet Ops ($99/mo) & Enterprise",
+    summary: "Self-serve flat-rate Fleet Ops management: everything in Pro plus 500 GB/mo relay, Quarantine Mode, Auto-Hygiene, IPAM, 8-target Deploy Snippets, IaC/GitOps, Scoped API Tokens, Signed Webhooks & Org OIDC SSO.",
+    keywords: "fleet fleet ops enterprise 99 500gb quarantine hygiene stale prune ipam pools reservations csv preprovision ansible terraform gitops api tokens webhooks hmac pill selectors beamdns billing org sso entra okta google workspace scim saml siem",
+    cta: { label: "Open Fleet Ops", tab: "fleet" },
     render: () => `
-      <p class="muted"><strong>Wirebeam Fleet ($99/mo flat)</strong> keeps unlimited users, unlimited devices, and zero per-seat tax while adding B2B fleet automation and <strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5× Pro). Basic multi-select bulk actions (approve, revoke, tag, extend/disable expiry, delete) and CSV/JSON/SSH Config exports are included <strong>free for everyone</strong> in MIT Core.</p>
+      <p class="muted"><strong>Wirebeam Fleet Ops ($99/mo flat)</strong> includes <strong>everything in Hosted Relay Pro</strong> (Wirebeam AI, SSO Apps / Device Gate, Custom Tunnel Domains, BYO Cloudflare, and Pro Reports &amp; Audit Logs), keeps unlimited users, unlimited devices, and zero per-seat tax, and adds B2B fleet automation plus <strong>500 GB/mo</strong> hard-capped relay &amp; tunnel data (5× Pro). Basic multi-select bulk actions (approve, revoke, tag via Tag Picker, extend/disable expiry, delete) and CSV/JSON/SSH Config exports are included <strong>free for everyone</strong> in MIT Core.</p>
       <div class="docs-kv-grid">
         <div class="docs-kv">
           <strong>Quarantine &amp; Auto-Hygiene</strong>
-          <p class="muted">Isolate compromised devices to <code>quarantine_admin_tag</code> peers only (disables Wirebeam AI &amp; egress routes). Configure <code>stale_prune_days</code>, <code>ephemeral_prune_minutes</code>, and <code>min_client_version</code> fleet policy.</p>
+          <p class="muted">Isolate compromised devices to <code>quarantine_admin_tag</code> peers only (selected with the unified <strong>Tag Picker</strong>; disables Wirebeam AI &amp; egress routes). Configure <code>stale_prune_days</code>, <code>ephemeral_prune_minutes</code>, and <code>min_client_version</code> fleet policy.</p>
         </div>
         <div class="docs-kv">
           <strong>IPAM &amp; Enrollment Profiles</strong>
-          <p class="muted">Create subnet IP pools, static IP reservations, and bulk CSV pre-provisioning (<code>hostname,tags,ipv4,owner_email</code>). Auth-key enrollment profiles include collision policies (<code>suffix</code> / <code>replace</code> / <code>reject</code>) and 8-target deploy snippets (<code>shell</code>, <code>cloud_init</code>, <code>docker</code>, <code>k8s</code>, <code>ansible</code>, <code>terraform</code>, <code>macos_mdm</code>, <code>windows_mdm</code>).</p>
+          <p class="muted">Create subnet IP pools with auto-populated defaults, static IP reservations, clickable BeamDNS links, and bulk CSV pre-provisioning (<code>hostname,tags,ipv4,owner_email</code>). Auth-key enrollment profiles include collision policies (<code>suffix</code> / <code>replace</code> / <code>reject</code>) and 8-target deploy snippets (<code>shell</code>, <code>cloud_init</code>, <code>docker</code>, <code>k8s</code>, <code>ansible</code>, <code>terraform</code>, <code>macos_mdm</code>, <code>windows_mdm</code>).</p>
         </div>
         <div class="docs-kv">
           <strong>API Tokens, Webhooks &amp; GitOps</strong>
-          <p class="muted">Mint scoped <code>wb_api_...</code> tokens (<code>nodes:read</code>, <code>nodes:write</code>, <code>nodes:approve</code>, <code>rules:write</code>, <code>ipam:write</code>, <code>keys:write</code>, <code>config:read</code>, <code>config:write</code>), SSRF-guarded HMAC-SHA256 signed webhooks (<code>whsec_...</code>), Ansible/Terraform inventory exports, and JSON GitOps config export/import.</p>
+          <p class="muted">Mint scoped <code>wb_api_...</code> tokens with scope pill selectors (<code>nodes:read</code>, <code>nodes:write</code>, <code>nodes:approve</code>, <code>rules:write</code>, <code>ipam:write</code>, <code>keys:write</code>, <code>config:read</code>, <code>config:write</code>), SSRF-guarded HMAC-SHA256 signed webhooks (<code>whsec_...</code>) with event pill selectors, Ansible/Terraform inventory exports, and JSON GitOps config export/import.</p>
         </div>
         <div class="docs-kv">
-          <strong>Org-Enforced OIDC SSO</strong>
-          <p class="muted">Enforce Google Workspace, Microsoft Entra ID, Okta, or Custom OIDC logins with domain discovery (<code>/v1/auth/sso/discover</code>).</p>
+          <strong>Org-Enforced OIDC SSO &amp; Self-Serve Billing</strong>
+          <p class="muted">Enforce Google Workspace, Microsoft Entra ID, Okta, or Custom OIDC logins with domain discovery (<code>/v1/auth/sso/discover</code>). Upgrade, switch tiers, or manage invoices anytime via self-serve Stripe checkout and portal controls in <strong>Billing</strong>.</p>
         </div>
       </div>
       <div class="docs-callout note">
@@ -628,7 +628,7 @@ export const DOCS_SECTIONS = [
     keywords: "reports meter analytics csv json export audit log pro free tx rx history chart wirebeam ai mesh ai tokens spend overview fleet activity",
     cta: { label: "Open Reports", tab: "reports" },
     render: () => `
-      <p class="muted"><strong>Reports</strong> is organized into four sub-tabs: <strong>Overview</strong> (monthly relay meter &amp; KPIs), <strong>Fleet</strong> (OS, NAT, client version, tags), <strong>Activity &amp; Audit</strong> (connection events &amp; admin audit log), and <strong>Wirebeam AI</strong> (spend, tokens, latency, top devices, by model, by tag &amp; 6-month trend).</p>
+      <p class="muted"><strong>Reports</strong> (the featured top button in the sidebar above <strong>Networking &amp; AI</strong>, paired with the compact live relay meter) is organized into four sub-tabs: <strong>Overview</strong> (monthly relay meter &amp; KPIs), <strong>Fleet</strong> (OS, NAT, client version, tags), <strong>Activity &amp; Audit</strong> (connection events &amp; admin audit log), and <strong>Wirebeam AI</strong> (spend, tokens, latency, top devices, by model, by tag &amp; 6-month trend).</p>
       <div class="docs-kv-grid">
         <div class="docs-kv">
           <strong>Included on Free &amp; Self-Hosted</strong>
@@ -641,7 +641,7 @@ export const DOCS_SECTIONS = [
           </ul>
         </div>
         <div class="docs-kv">
-          <strong>Unlocked on Hosted Relay Pro ($20/mo)</strong>
+          <strong>Unlocked on Hosted Relay Pro ($20/mo) &amp; Fleet Ops ($99/mo)</strong>
           <ul class="docs-list">
             <li>Top Relay Consumers by Device (TX / RX / % of quota)</li>
             <li>6-Month Relay Usage Trend Chart</li>
@@ -703,7 +703,7 @@ export const DOCS_SECTIONS = [
 
       <h4>Connect Clients, Optional TURN Relay &amp; HTTPS Tunnels</h4>
       ${codeBlock(`# Point CLI to your self-hosted Worker URL\nwirebeam up --control-plane https://wirebeam-selfhost.<your-subdomain>.workers.dev\n\n# Optional: enable Cloudflare Realtime TURN relay fallback\nnpx wrangler secret put TURN_KEY_ID -c .wrangler.selfhost.local.jsonc\nnpx wrangler secret put TURN_API_TOKEN -c .wrangler.selfhost.local.jsonc`)}
-      <p class="muted"><strong>Included in MIT Self-Hosted Core:</strong> Unlimited users and devices, P2P WireGuard, BeamDNS, visual ACLs &amp; Default-Deny, Static Egress &amp; scoped CIDR routes, Teams &amp; Setup Keys, Alert Webhooks, optional Cloudflare TURN relay, and <strong>HTTPS Edge Tunnels</strong> (set <code>"TUNNEL_BASE_DOMAINS": "tunnels.example.com"</code> and add a wildcard route <code>*.tunnels.example.com/*</code>). <strong>Wirebeam Cloud Pro</strong> adds App Gate &amp; OIDC SSO, Wirebeam AI, Custom Tunnel Domains, BYO Cloudflare (BYOC), and Pro Reports &amp; Audit Logs. Forks can also pin their own Ed25519 signing key via <code>RELEASE_SIGNING_KEY</code> and <code>WIREBEAM_RELEASE_PUBKEY</code>—see <code>docs/SELF-HOSTING.md</code>.</p>
+      <p class="muted"><strong>Included in MIT Self-Hosted Core:</strong> Unlimited users and devices, P2P WireGuard, BeamDNS, visual ACLs &amp; Default-Deny, Static Egress &amp; scoped CIDR routes, Teams &amp; Setup Keys, Alert Webhooks, optional Cloudflare TURN relay, and <strong>HTTPS Edge Tunnels</strong> (set <code>"TUNNEL_BASE_DOMAINS": "tunnels.example.com"</code> and add a wildcard route <code>*.tunnels.example.com/*</code>). <strong>Wirebeam Cloud Pro &amp; Fleet Ops</strong> add App Gate &amp; OIDC SSO, Wirebeam AI, Custom Tunnel Domains, BYO Cloudflare (BYOC), Pro Reports &amp; Audit Logs, and (on Fleet Ops) Quarantine, Auto-Hygiene, IPAM, IaC/GitOps, Scoped API Tokens, Signed Webhooks, and Org-Enforced OIDC SSO. Forks can also pin their own Ed25519 signing key via <code>RELEASE_SIGNING_KEY</code> and <code>WIREBEAM_RELEASE_PUBKEY</code>—see <code>docs/SELF-HOSTING.md</code>.</p>
       <div class="docs-callout tip">
         <strong>Custom Domain:</strong> Add <code>"routes": [{ "pattern": "vpn.example.com", "custom_domain": true }]</code> and update <code>DNS_ROOT_DOMAIN</code> under <code>"vars"</code> in your Wrangler config, then redeploy.
       </div>
@@ -737,7 +737,7 @@ export const DOCS_SECTIONS = [
         </table>
       </div>
       <div class="docs-callout note">
-        <strong>Still stuck?</strong> Check <strong>Reports</strong> for fleet NAT breakdowns, event history, and audit logs (on Pro). For direct help, email <a href="mailto:support@wirebeam.io" class="docs-link">support@wirebeam.io</a>.
+        <strong>Still stuck?</strong> Click <strong>Ask Ava</strong> (in the console topbar, the in-app Help/Docs tab, and <a href="https://wirebeam.io/docs" class="docs-link">wirebeam.io/docs</a>) for instant setup &amp; troubleshooting help with direct handoff to Shawn. You can also check <strong>Reports</strong> for fleet NAT breakdowns, event history, and audit logs (on Pro &amp; Fleet Ops), or email <a href="mailto:support@wirebeam.io" class="docs-link">support@wirebeam.io</a>.
       </div>
     `,
   },

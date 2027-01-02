@@ -2,7 +2,7 @@
 
 **Wirebeam AI** gives every approved device on your Wirebeam mesh zero-key, OpenAI-compatible AI at `http://ai.<network>.wirebeam.io/v1`—served locally by `wirebeam-daemon`, resolved privately via **BeamDNS** (never public DNS), authenticated by device identity, budgeted per tag with **per-model RPM limits**, and billed strictly pay-per-use on prepaid credits (or directly on your own Cloudflare account via BYOC).
 
-> **Opt-in & off by default.** Wirebeam AI is disabled on every network until an owner or admin explicitly enables it in **Dashboard → Wirebeam AI** (located directly under **Devices**).
+> **Opt-in & off by default.** Wirebeam AI is disabled on every network until an owner or admin explicitly enables it in **Dashboard → Wirebeam AI** (in the **Networking & AI** section of the sidebar).
 
 ---
 
@@ -10,9 +10,9 @@
 
 | Edition | Cost | Billing Model |
 | :--- | :--- | :--- |
-| **Hosted Relay Pro ($20/mo) — Wirebeam Credits** | **0% token markup + 5% processing fee** | Prepaid USD Credit Wallet (`+$10`, `+$25`, `+$100`). Exact published Cloudflare rates are deducted per call; checkout adds a transparent **5%** Stripe & gateway processing fee. Hard-stopped at `$0.00` (`402 Payment Required`). |
-| **Hosted Relay Pro ($20/mo) — Your Cloudflare Account (BYOC)** | **$0 Wirebeam AI fee** | Connect your **Cloudflare Account ID** and scoped **API Token** once in **Dashboard → Settings → Cloudflare Account** (linked from **Wirebeam AI**; also powers 1-click custom tunnel domains; optional custom Gateway ID overrides Cloudflare's `default` gateway for Frontier models). Usage bills directly to your Cloudflare account while keeping zero-key device auth, Tag AI Policies, per-model RPM limits, and Reports. |
-| **Hosted Free / Self-Hosted (MIT)** | — | Exclusive to **Wirebeam Cloud Pro**. |
+| **Hosted Relay Pro ($20/mo) & Fleet Ops ($99/mo) — Wirebeam Credits** | **0% token markup + 5% processing fee** | Prepaid USD Credit Wallet (`+$10`, `+$25`, `+$100`). Exact published Cloudflare rates are deducted per call; checkout adds a transparent **5%** Stripe & gateway processing fee. Hard-stopped at `$0.00` (`402 Payment Required`). |
+| **Hosted Relay Pro ($20/mo) & Fleet Ops ($99/mo) — Your Cloudflare Account (BYOC)** | **$0 Wirebeam AI fee** | Connect your **Cloudflare Account ID** and scoped **API Token** once in **Dashboard → Settings → Cloudflare Account** (linked from **Wirebeam AI**; also powers 1-click custom tunnel domains; optional custom Gateway ID overrides Cloudflare's `default` gateway for Frontier models). Usage bills directly to your Cloudflare account while keeping zero-key device auth, Tag AI Policies, per-model RPM limits, and Reports. |
+| **Hosted Free / Self-Hosted (MIT)** | — | Exclusive to **Wirebeam Cloud Pro & Fleet Ops**. |
 
 Switch between **Wirebeam Credits** and **Your Cloudflare** at any time in **Dashboard → Wirebeam AI → AI Billing Mode** with zero config changes on connected devices.
 
@@ -184,7 +184,7 @@ You can pass either a full model ID or any of these **18 short aliases** *(acros
 
 Wirebeam AI is **default-deny**: a device cannot call any model until a matching policy allows it. Configure policies in **Dashboard → Wirebeam AI → Tag AI Policies**:
 
-- **Target Tag:** Choose `*` (all devices), an existing device tag, or create a new tag (lowercase letters, numbers, hyphens, or underscores).
+- **Target Tag:** Choose `*` (all devices), an existing device tag, or create a new tag with the unified **Tag Picker** (lowercase letters, numbers, hyphens, or underscores).
 - **Bulk Device Tagging:** Assign or remove the target tag across multiple devices directly inside the policy builder—saving the policy updates device tags atomically.
 - **Allowed Models Filter & Picker:** Use the single filter chip row and search box (with live match count) to find and toggle any of the 65 models.
 - **Daily & Monthly Spend Caps (USD):** Per-device caps reset on UTC day/month boundaries (`0` = prepaid wallet limit only).
@@ -195,7 +195,7 @@ Wirebeam AI is **default-deny**: a device cannot call any model until a matching
 
 ## Wirebeam AI Reports
 
-Open **Dashboard → Reports → Wirebeam AI** for monthly and historical analytics (included on Hosted Relay Pro):
+Open **Dashboard → Reports → Wirebeam AI** for monthly and historical analytics (included on Hosted Relay Pro & Fleet Ops):
 
 - **Monthly Spend, Tokens & Latency:** Aggregated totals across your fleet for the current billing cycle.
 - **Top Devices by Spend & Requests:** Identify which machines or agents drive usage.

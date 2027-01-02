@@ -28,7 +28,7 @@ A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual r
 
 **Unlimited users, unlimited devices, unlimited direct P2P WireGuard, zero per-seat tax, and hard-capped relay data only.**
 
-| | Self-Hosted (MIT) | Hosted Free | Hosted Relay Pro | Hosted Fleet | Enterprise |
+| | Self-Hosted (MIT) | Hosted Free | Hosted Relay Pro | Hosted Fleet Ops | Enterprise |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Price** | **$0 forever** | **$0/mo** *(no card)* | **$20/mo flat** *(no seat tax)* | **$99/mo flat** *(self-serve)* | **Custom** |
 | **Users** | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
@@ -40,7 +40,7 @@ A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual r
 | **HTTPS Tunnels** | Included *(your `TUNNEL_BASE_DOMAINS`)* | `*.wirebeam.app` / `.dev` (5 GB cap) | `*.wirebeam.app` / `.dev` | `*.wirebeam.app` / `.dev` | Custom domains & quotas |
 | **Custom Tunnel Domains & BYO Cloudflare (BYOC)** | — *(Wirebeam Cloud Pro+)* | — | Included (`app.yourdomain.com`, $0 AI fee) | Included (`app.yourdomain.com`, $0 AI fee) | Custom domains & quotas |
 | **SSO Apps (OIDC & Device Gate)** | — *(Wirebeam Cloud Pro+)* | — | Included (`ES256`, PKCE `S256`, App Gate) | Included + Org OIDC SSO | Custom claims & SLA |
-| **Fleet Automation (IPAM, Quarantine, GitOps, API)** | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | **Full Fleet** (IPAM, Quarantine, Hygiene, IaC, API Tokens, Webhooks, Org SSO) | Full + SCIM/SAML/SIEM |
+| **Fleet Automation (IPAM, Quarantine, GitOps, API)** | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | Basic bulk & CSV/JSON/SSH export | **Full Fleet Ops** (IPAM, Quarantine, Hygiene, IaC, API Tokens, Webhooks, Org SSO) | Full + SCIM/SAML/SIEM |
 | **Reports, Audit Logs & Exports** | Audit Log API included (`GET /v1/networks/:id/audit-logs`, Owner/Admin); Pro reports/exports exclusive to Cloud Pro+ | Basic summary *(via Cloud)* | Full Pro reports, audit logs & CSV/JSON | Full Pro reports, audit logs & CSV/JSON | Custom audit & SLA |
 | **Alerts & Notifications** | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON webhooks | Email + Slack/Discord/JSON + HMAC | Custom routing |
 | **Hosted Relay Fallback (TURN)** | Optional own Cloudflare TURN keys | **5 GB/mo** hard-capped | **100 GB/mo** hard-capped | **500 GB/mo** hard-capped | Custom relay quotas |
@@ -48,7 +48,7 @@ A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual r
 | **Access Rules (ACLs)** | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual tag/port rules + Default-Deny | Visual + GitOps JSON sync | Custom policy + audit |
 | **Key Expiry & Management** | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + Setup Key limits/revoke | 180d expiry + auto-hygiene pruning | Enterprise roadmap / custom contract *(upstream SSO/SAML, SCIM, dedicated SLA)* |
 | **Hosting & Management** | 1-click Cloudflare Workers (MIT Core) | Wirebeam Cloud | Wirebeam Cloud | Wirebeam Cloud | Dedicated SLA |
-| **Get Started** | [Self-host in 1 click](#1-click-self-hosting-on-cloudflare-free-forever) | [Start free](https://wirebeam.io) | [Upgrade to Pro](https://wirebeam.io/#pricing) | [Upgrade to Fleet](https://wirebeam.io/#pricing) | [enterprise@wirebeam.io](mailto:enterprise@wirebeam.io) |
+| **Get Started** | [Self-host in 1 click](#1-click-self-hosting-on-cloudflare-free-forever) | [Start free](https://wirebeam.io) | [Upgrade to Pro](https://wirebeam.io/#pricing) | [Upgrade to Fleet Ops](https://wirebeam.io/#pricing) | [enterprise@wirebeam.io](mailto:enterprise@wirebeam.io) |
 
 > **Direct peer-to-peer WireGuard traffic is always unlimited** on every tier—including Hosted Free and Self-Hosted. Love Wirebeam? [Support open-source development on GitHub Sponsors](https://github.com/sponsors/workrr-ai).
 
@@ -184,13 +184,13 @@ Wirebeam includes native **iOS** (`mobile/ios/` SwiftUI + `NEPacketTunnelProvide
 
 ## Wirebeam AI (`http://ai.<network>.wirebeam.io/v1`)
 
-Opt-in and **off by default** (located directly under **Devices** in the dashboard). Give every approved device on your mesh zero-key, OpenAI-compatible AI resolved locally via **BeamDNS** (`ai.<network>.wirebeam.io`, never public DNS) and authenticated by device identity—no API keys on disk.
+Opt-in and **off by default** (in the **Networking & AI** section of the dashboard). Give every approved device on your mesh zero-key, OpenAI-compatible AI resolved locally via **BeamDNS** (`ai.<network>.wirebeam.io`, never public DNS) and authenticated by device identity—no API keys on disk.
 
 - **65 Models Across 16 Providers:** Frontier models via Cloudflare AI Gateway Unified Billing (**Anthropic** Claude, **OpenAI** GPT, **Google** Gemini, **xAI** Grok) plus **Cloudflare Workers AI** open-weight chat, embeddings, and audio STT (Llama, DeepSeek, Kimi, GLM, Qwen, Whisper, Deepgram Nova 3) with **18 `wb/*` short aliases**.
 - **Endpoints:** `GET /v1/models`, `POST /v1/chat/completions` (SSE streaming + tools), `POST /v1/embeddings`, `POST /v1/audio/transcriptions` (up to 25 MB).
-- **Tag AI Policies & Per-Model RPM:** Default-deny, model filter chips & search, bulk device tagging, daily/monthly USD spend caps per device (UTC), and **per-model RPM limits**.
+- **Tag AI Policies & Per-Model RPM:** Default-deny, model filter chips & search, unified **Tag Picker** & bulk device tagging, daily/monthly USD spend caps per device (UTC), and **per-model RPM limits**.
 - **Reports → Wirebeam AI:** Track monthly spend, tokens, latency, top devices, by model, by tag, 6-month trend, and CSV/JSON export.
-- **Pricing:** **0% token markup** (exact Cloudflare rates) + transparent **5%** Stripe & gateway processing fee on **Hosted Relay Pro** prepaid credits (`+$10`/`+$25`/`+$100`, hard-stopped at `$0.00`), or **$0 Wirebeam AI fees** by connecting **Your Cloudflare (BYOC)** in **Settings → Cloudflare Account** (shared with custom tunnel domains; no Gateway ID required). Wirebeam AI is exclusive to **Wirebeam Cloud Pro**.
+- **Pricing:** **0% token markup** (exact Cloudflare rates) + transparent **5%** Stripe & gateway processing fee on **Hosted Relay Pro & Fleet Ops** prepaid credits (`+$10`/`+$25`/`+$100`, hard-stopped at `$0.00`), or **$0 Wirebeam AI fees** by connecting **Your Cloudflare (BYOC)** in **Settings → Cloudflare Account** (shared with custom tunnel domains; no Gateway ID required). Wirebeam AI is exclusive to **Wirebeam Cloud Pro & Fleet Ops**.
 - **CLI check:** `wirebeam ai status`
 
 See the full **[Wirebeam AI Guide (`docs/MESH-AI.md`)](docs/MESH-AI.md)** for the 65-model catalog, `wb/*` aliases, pricing table, SDK snippets, headers, and security model.
@@ -237,7 +237,7 @@ See the full **[Cloudflare-Edge HTTPS Tunnels Guide (`docs/TUNNELS.md`)](docs/TU
 
 ## SSO Apps (OIDC & Device Gate) & Settings
 
-> **Availability:** Included on **Hosted Pro (`$20/mo` flat, unlimited users)**.
+> **Availability:** Included on **Hosted Relay Pro (`$20/mo`) & Hosted Fleet Ops (`$99/mo`) — unlimited users**.
 
 Turn Wirebeam into a standard **OpenID Connect 1.0** provider (`ES256`, PKCE `S256`) in **Dashboard → SSO Apps** with **zero DNS changes required**:
 
@@ -249,9 +249,9 @@ See **[`docs/SSO-APPS.md`](docs/SSO-APPS.md)** for endpoints, claims, and polici
 
 ---
 
-## Wirebeam Fleet ($99/mo Flat)
+## Wirebeam Fleet Ops ($99/mo Flat)
 
-Self-serve B2B fleet management with **unlimited users, unlimited devices, zero per-seat tax**, and **500 GB/mo** hard-capped relay & tunnel data (5× Pro):
+Self-serve B2B fleet management that includes **everything in Hosted Relay Pro** (Wirebeam AI, SSO Apps / Device Gate, Custom Tunnel Domains, BYO Cloudflare, and Pro Reports & Audit Logs), keeps **unlimited users, unlimited devices, and zero per-seat tax**, and adds **500 GB/mo** hard-capped relay & tunnel data (5× Pro):
 
 - **Device Quarantine & Auto-Hygiene:** Isolate compromised nodes to admin peers only, auto-prune stale/ephemeral devices, and set minimum client versions.
 - **IPAM & Enrollment Profiles:** Subnet IP pools, static reservations, CSV pre-provisioning, collision policies, and 8-target deploy snippets (`shell`, `cloud_init`, `docker`, `k8s`, `ansible`, `terraform`, `macos_mdm`, `windows_mdm`).
@@ -434,6 +434,7 @@ wirebeam/
 - **Windows daemon didn't install as a background service:** Re-run `irm https://wirebeam.io/install.ps1 | iex` in an **Administrator** PowerShell window so it can register the `WirebeamDaemon` scheduled task with `SYSTEM` privileges for Wintun.
 - **Linux daemon fails to create TUN device:** Verify `/dev/net/tun` exists and `wirebeam-daemon` has `CAP_NET_ADMIN` (configured automatically by `wirebeam-daemon.service`). Inspect logs with `journalctl -u wirebeam-daemon -f`.
 - **Proxmox LXC fails to start tunnel:** Enable `/dev/net/tun` passthrough (`c 10:200 rwm`) in `/etc/pve/lxc/<CTID>.conf` and restart the container.
+- **Need interactive help?** Click **Ask Ava** in the Wirebeam Console topbar, in-app Help/Docs tab, or at **[wirebeam.io/docs](https://wirebeam.io/docs)** for instant setup and troubleshooting help.
 - **Peers stay stuck behind strict CGNAT / corporate Wi-Fi:** Ensure outbound TCP/TLS 443 is allowed so Wirebeam can fall back to TURN relay. On self-hosted instances, add `TURN_KEY_ID` and `TURN_API_TOKEN` secrets (see [`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md)).
 
 ---

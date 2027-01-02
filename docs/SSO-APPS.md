@@ -2,7 +2,7 @@
 
 **SSO Apps** turns Wirebeam into a standard **OpenID Connect 1.0 (OIDC)** identity and device-posture provider—letting any web app enforce live Wirebeam VPN membership and device tags with **zero DNS changes required**.
 
-> **Availability:** Included on **Hosted Pro (`$20/mo` flat, unlimited users)** via the private `CLOUD_PRO` extension (`wirebeam-cloud`). OIDC discovery/JWKS/OAuth endpoints are not served by self-hosted MIT Workers (they return `404`).
+> **Availability:** Included on **Hosted Relay Pro (`$20/mo`) & Hosted Fleet Ops (`$99/mo`) — unlimited users** via the private `CLOUD_PRO` extension (`wirebeam-cloud`). OIDC discovery/JWKS/OAuth endpoints are not served by self-hosted MIT Workers (they return `404`).
 
 Manage apps in **Dashboard → SSO Apps**.
 

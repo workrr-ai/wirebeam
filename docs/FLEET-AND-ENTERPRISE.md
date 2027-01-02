@@ -1,4 +1,4 @@
-# Wirebeam Fleet & Enterprise
+# Wirebeam Fleet Ops & Enterprise
 
 Wirebeam keeps **unlimited users, unlimited devices, and zero per-seat tax** across every tier. Power-user client tools (Ping, Port Check, Netcheck, Copy All, SSH Config Export) stay free for everyone. All **paywalled Fleet features live in the private `wirebeam-cloud` Worker** (reached via the `CLOUD_PRO` Service Binding), keeping the public MIT `control-plane` clean and self-hostable.
 
@@ -11,7 +11,7 @@ Wirebeam keeps **unlimited users, unlimited devices, and zero per-seat tax** acr
 | **Self-Hosted (MIT)** | `selfhosted` | **$0 forever** | Own TURN | Public `wirebeam/control-plane` |
 | **Hosted Free** | `free` | **$0/mo** | 5 GB/mo | Core + `wirebeam-cloud` |
 | **Hosted Relay Pro** | `paid` | **$20/mo flat** | 100 GB/mo | Core + `wirebeam-cloud` |
-| **Hosted Fleet** | `fleet` | **$99/mo flat** *(self-serve)* | 500 GB/mo | Core + `wirebeam-cloud` (`upgrade_required: "fleet"`) |
+| **Hosted Fleet Ops** | `fleet` | **$99/mo flat** *(self-serve)* | 500 GB/mo | Core + `wirebeam-cloud` (includes all Pro features: Wirebeam AI, SSO Apps, Custom Tunnel Domains, BYOC, Pro Reports; `upgrade_required: "fleet"`) |
 | **Enterprise** | `enterprise` | **Custom** | Custom | Core + `wirebeam-cloud` |
 
 > **Compatibility note:** Existing Pro subscriptions remain `tier = 'paid'` in D1 and Stripe. Access checks use `hasFleetAccess(tier)` (`fleet` / `enterprise`) and `isPaidTier(tier)` (`paid` / `fleet` / `enterprise`).
@@ -30,9 +30,9 @@ Included for everyone (Self-Hosted & Hosted Free+):
 
 ---
 
-## Paywalled Wirebeam Fleet (Private `wirebeam-cloud`)
+## Paywalled Wirebeam Fleet Ops (Private `wirebeam-cloud`)
 
-All routes below are forwarded from `control-plane` via `CLOUD_PRO` (`404` when unbound/self-hosted) and enforce `hasFleetAccess(sub?.tier)` (`402` with `upgrade_required: "fleet"` for `free` and `paid` tiers):
+All routes below are forwarded from `control-plane` via `CLOUD_PRO` (`404` when unbound/self-hosted) and enforce `hasFleetAccess(sub?.tier)` (`402` with `upgrade_required: "fleet"` for `free` and `paid` tiers). The **Fleet Ops** dashboard UI includes scope/event pill selectors for API tokens & webhooks, auto-populated IPAM defaults, clickable BeamDNS links, the unified **Tag Picker**, and self-serve Stripe upgrade/portal controls in **Billing**:
 
 ### Phase 1: Bulk Automation, Quarantine & Hygiene *(Implemented in `wirebeam-cloud`)*
 - `POST /v1/networks/:networkId/fleet/nodes/bulk` — filter-wide bulk operations + `quarantine`/`unquarantine`.

@@ -87,7 +87,9 @@ if (dryRun) {
     hasSettingsAlertsDocs: /Alerts & Notifications/i.test(body) && /tunnel\.dns_drift/i.test(body),
     hasMultiNetworkDocs: /wirebeam connect/i.test(body),
     hasAgentSelfHostDocs: /AGENT-SELF-HOST\.md/i.test(body),
-    hasFleetDocs: /Wirebeam Fleet/i.test(body) && /\$99\/mo/i.test(body),
+    hasFleetDocs: /Fleet Ops/i.test(body) && /\$99\/mo/i.test(body),
+    hasTagPickerDoc: /Tag Picker/i.test(body),
+    hasAskAvaDoc: /Ask Ava/i.test(body),
   }, null, 2));
   process.exit(0);
 }
