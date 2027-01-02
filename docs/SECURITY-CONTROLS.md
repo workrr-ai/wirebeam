@@ -2,7 +2,7 @@
 
 This matrix maps Wirebeam's core security controls directly to automated tests executed on every pull request by [`.github/workflows/security.yml`](../.github/workflows/security.yml).
 
-> **Open-Core (`v0.3.0+`) note:** Controls marked **`wirebeam-cloud` (Pro)** live in the private hosted Pro extension Worker bound via `CLOUD_PRO` on `control-plane/wrangler.jsonc`. Core MIT controls live directly in `control-plane/` and `client/`.
+> **Open-Core (`v0.3.0+`) note:** Controls marked **`wirebeam-cloud` (Pro / operator — private / out-of-repo)** live in the private hosted extension Worker bound via `CLOUD_PRO` on `control-plane/wrangler.jsonc` (which also houses operator/admin tooling) and cannot be independently verified from public CI alone. Core MIT controls live directly in `control-plane/` and `client/`.
 
 | Domain | Control | Implementation | Automated Verification |
 | :--- | :--- | :--- | :--- |
@@ -19,12 +19,12 @@ This matrix maps Wirebeam's core security controls directly to automated tests e
 | **Cryptokey Routing** | Spoofed inner `src_ip` (non-exit-node) and wrong `dst_ip` dropped before TUN write | `client/crates/wirebeam-daemon/src/engine.rs` | `client/crates/wirebeam-daemon/src/engine.rs` (`security_tests`) |
 | **Fragment Evasion** | Fragmented IPv4 packets (MF flag or non-zero offset) dropped before ACL evaluation | `client/crates/wirebeam-core/src/packet.rs`, `engine.rs` | `client/crates/wirebeam-core/src/packet.rs` (`detects_ipv4_fragments`), `engine.rs` |
 | **Input Validation** | Strict 32-byte base64 WireGuard pubkeys, RFC 1918 / CGNAT `/16`–`/24` CIDRs, hosted DNS suffix allowlist, endpoint regex & caps | `control-plane/src/index.ts`, `control-plane/src/network-do.ts` | `control-plane/test/security.test.ts` |
-| **OTP & Sessions** | 5-attempt OTP lockout, atomic single-use consumption, salted admin OTPs, `POST` callback confirmation, `#token=` fragment, 30s WS stream tickets | `control-plane/src/auth.ts`, `control-plane/src/index.ts`, `admin-plane/src/auth.ts` | `control-plane/test/security.test.ts` |
+| **OTP & Sessions** | 5-attempt OTP lockout, atomic single-use consumption, salted operator OTPs *(private `wirebeam-cloud`)*, `POST` callback confirmation, `HttpOnly` `wb_session` cookies, 30s WS stream tickets | `control-plane/src/auth.ts`, `control-plane/src/index.ts`, `wirebeam-cloud` *(private / out-of-repo)* | `control-plane/test/security.test.ts` |
 | **Account Lifecycle** | Suspended accounts blocked across API/WS/TURN/Wirebeam AI; auth-key revocation & auto-cleanup on member removal | `control-plane/src/index.ts`, `control-plane/src/turn.ts`, `wirebeam-cloud` (`CLOUD_PRO`) | `control-plane/test/security.test.ts` |
-| **Transport & Headers** | `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` | `control-plane/src/index.ts`, `admin-plane/src/index.ts` | `control-plane/test/security.test.ts` |
+| **Transport & Headers** | `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` | `control-plane/src/index.ts`, `wirebeam-cloud` *(private / out-of-repo)* | `control-plane/test/security.test.ts` |
 | **Local IPC & Keys** | Root-owned `/var/run/wirebeam/daemon.sock`, mandatory `peer_cred()` UID checks, 64 KiB line cap, atomic `0600` key/config writes, no argv secrets | `client/crates/wirebeam-daemon/src/main.rs`, `wirebeam-core/src/config.rs`, `crypto.rs` | Code review + `cargo test --workspace` |
 | **Supply Chain, Ed25519 & SSRF** | HTTPS-only self-update, pinned Ed25519 manifest signature verification (fail-closed), randomized `0700` staging dir, fail-closed SHA-256 verification, UPnP private-LAN SSRF checks, strict Windows NRPT IP validation | `client/crates/wirebeam-cli/src/main.rs`, `updater.rs`, `portmap.rs`, `packaging/install.*`, `dns.rs` | `dns.rs` (`validates_windows_dns_ip_strictly`), `portmap.rs` & `updater.rs` tests |
-| **Cloudflare Access** | Exact `iss` match (`https://<host>`) and `RS256` alg check in admin plane | `admin-plane/src/auth.ts` | `admin-plane` `npm run typecheck` |
+| **Cloudflare Access** *(private / out-of-repo)* | Exact `iss` match (`https://<host>`) and `RS256` alg check for operator endpoints | `wirebeam-cloud` *(private / out-of-repo)* | Verified in private `wirebeam-cloud` CI (not in public `.github/workflows/security.yml`) |
 
 ## Reporting Gaps
 

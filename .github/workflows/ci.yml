@@ -5,15 +5,45 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  file-sync:
+    name: Duplicated File Sync Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify duplicated scripts and platform files match byte-for-byte
+        run: |
+          set -euo pipefail
+          check_pair() {
+            local a="$1"
+            local b="$2"
+            if ! cmp -s "$a" "$b"; then
+              echo "::error::Duplicated file drift detected between $a and $b"
+              diff -u "$a" "$b" || true
+              exit 1
+            fi
+          }
+          check_pair control-plane/public/install.sh packaging/install.sh
+          check_pair control-plane/public/install.ps1 packaging/install.ps1
+          check_pair control-plane/public/exit.sh packaging/exit.sh
+          check_pair control-plane/public/cloud/aws-egress-cfn.yaml packaging/cloud/aws-egress-cfn.yaml
+          check_pair packaging/apple/PacketTunnelProvider.swift mobile/ios/PacketTunnelExtension/PacketTunnelProvider.swift
+          check_pair packaging/android/WirebeamVpnService.kt mobile/android/app/src/main/java/io/wirebeam/app/WirebeamVpnService.kt
+          check_pair packaging/android/AndroidManifest.xml mobile/android/app/src/main/AndroidManifest.xml
+          check_pair packaging/apple/Wirebeam.entitlements mobile/ios/WirebeamApp/Wirebeam.entitlements
+          echo "All duplicated file pairs are byte-for-byte identical."
+
   control-plane:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: control-plane
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -32,8 +62,8 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: cargo test --workspace
       - name: CLI smoke test (Unix)
         if: runner.os != 'Windows'

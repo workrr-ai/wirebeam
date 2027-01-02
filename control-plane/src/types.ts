@@ -1,4 +1,4 @@
-export type Tier = "free" | "paid";
+export type Tier = "free" | "paid" | "fleet" | "enterprise";
 export type Edition = "hosted" | "selfhosted";
 
 export interface EditionFeatures {
@@ -19,11 +19,32 @@ export const FREE_LIMITS: PlanLimits = {
   turn_quota_bytes: 5 * 1024 * 1024 * 1024, // 5 GB/mo hosted relay cap
 };
 
-export const PAID_LIMITS: PlanLimits = {
+export const FLEET_LIMITS: PlanLimits = {
   device_limit: 0, // 0 = unlimited
   user_limit: 0,   // 0 = unlimited
-  turn_quota_bytes: 100 * 1024 * 1024 * 1024, // 100 GB/mo hosted relay cap
+  turn_quota_bytes: 500 * 1024 * 1024 * 1024, // 500 GB/mo hosted relay cap
 };
+
+declare global {
+  interface Env {
+    JWT_SECRET_PREVIOUS?: string;
+    ALERT_WEBHOOK_SECRET?: string;
+    EMAIL_FROM?: string;
+    EMAIL_FROM_NAME?: string;
+    EMAIL_REPLY_TO?: string;
+    EMAIL_REPLY_TO_NAME?: string;
+    TUNNEL_BASE_DOMAIN?: string;
+    TUNNEL_BASE_DOMAINS?: string;
+    TURN_KEY_ID?: string;
+    TURN_API_TOKEN?: string;
+    TURNSTILE_SECRET_KEY?: string;
+    BYOC_ENCRYPTION_KEY?: string;
+    WIREBEAM_EDITION?: string;
+    MAX_GLOBAL_TURN_BYTES?: string;
+    APP_VERSION?: string;
+    CLOUD_PRO?: Fetcher;
+  }
+}
 
 export type NatType = "open" | "cone" | "symmetric" | "unknown";
 
@@ -55,6 +76,7 @@ export interface NodeRecord {
   key_expired: boolean;
   egress_ip: string | null;
   egress_ip_changed?: boolean;
+  quarantined?: boolean;
 }
 
 export interface EgressRouteRecord {
@@ -101,12 +123,15 @@ export interface PeerSnapshot {
   approved: boolean;
   is_exit_node: boolean;
   egress_ip?: string | null;
+  quarantined?: boolean;
 }
 
 export interface PeerMapPayload {
+  self_name?: string;
   self_ipv4: string;
   self_tags: string[];
   self_is_exit_node?: boolean;
+  self_quarantined?: boolean;
   network_name?: string;
   dns_suffix: string;
   magic_dns_enabled: boolean;
@@ -147,11 +172,15 @@ export interface SubscriptionRecord {
 
 export interface AuthClaims {
   sub: string; // user_id
-  scope: "user" | "device" | "stream" | "tunnel" | "tunnel_handoff";
+  scope: "user" | "device" | "stream" | "tunnel" | "tunnel_handoff" | "api_token";
+  api_scopes?: string[];
   tv?: number;
   network_id?: string;
   node_id?: string;
   tunnel_id?: string;
+  iss?: string;
+  aud?: string;
+  jti?: string;
   iat: number;
   exp: number;
 }
@@ -174,6 +203,10 @@ export interface RegisterNodeInput {
   key_expires_at?: number | null;
   egress_ip?: string | null;
   caller_is_admin?: boolean;
+  preferred_ipv4?: string | null;
+  pool_cidr?: string | null;
+  reserved_ips?: string[];
+  collision_policy?: "suffix" | "replace" | "reject";
 }
 
 export interface UpsertRuleInput {
@@ -230,6 +263,44 @@ export interface AiSettleInput {
   require_wallet: boolean;
 }
 
+export interface FleetPolicyRecord {
+  network_id: string;
+  stale_prune_days: number | null;
+  ephemeral_prune_minutes: number | null;
+  min_client_version: string | null;
+  min_version_action: "warn" | "block";
+  quarantine_admin_tag: string;
+  updated_at: number | null;
+}
+
+export type BulkNodeAction =
+  | "approve"
+  | "revoke"
+  | "tag_add"
+  | "tag_remove"
+  | "tag_replace"
+  | "quarantine"
+  | "unquarantine"
+  | "extend_key"
+  | "disable_key_expiry"
+  | "delete";
+
+export interface BulkNodeFilter {
+  status?: "online" | "offline";
+  approved?: boolean;
+  quarantined?: boolean;
+  tag?: string;
+  os?: string;
+  search?: string;
+}
+
+export interface BulkNodeResult {
+  count: number;
+  affected_ids: string[];
+  skipped_ids: string[];
+  deleted_ids: string[];
+}
+
 export type TunnelAccessMode = "private" | "public";
 export type TunnelScheme = "http" | "https";
 export type TunnelDnsStatus = "" | "synced" | "missing" | "drifted" | "auth_error" | "error";
@@ -270,14 +341,15 @@ export interface TunnelHttpProxyInput {
   method: string;
   path: string;
   headers: Array<[string, string]>;
-  body_b64: string;
+  body: Uint8Array;
+  body_b64?: string;
 }
 
 export interface TunnelHttpProxyResult {
   ok: boolean;
   status: number;
   headers: Array<[string, string]>;
-  body_b64: string;
+  body: Uint8Array;
   bytes_tx: number;
   bytes_rx: number;
   error?: string;
@@ -301,4 +373,86 @@ export interface NetworkAlertsConfig {
   webhook_format: "generic" | "slack" | "discord";
   events: AlertEventType[];
   updated_at: number;
+}
+
+export interface IpPoolRecord {
+  id: string;
+  network_id: string;
+  name: string;
+  cidr: string;
+  tag_match: string | null;
+  created_at: number;
+}
+
+export interface IpReservationRecord {
+  id: string;
+  network_id: string;
+  pool_id: string | null;
+  ipv4: string;
+  hostname: string;
+  tags: string[];
+  owner_email: string | null;
+  assigned_node_id: string | null;
+  created_at: number;
+}
+
+export interface ApiTokenRecord {
+  id: string;
+  network_id: string;
+  name: string;
+  scopes: string[];
+  last_used_at: number | null;
+  expires_at: number | null;
+  created_by: string | null;
+  created_at: number;
+}
+
+export interface FleetWebhookRecord {
+  id: string;
+  network_id: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  created_at: number;
+}
+
+export type OrgSsoProviderType = "google_workspace" | "microsoft_entra" | "okta" | "custom_oidc";
+
+export interface OrgSsoProviderRecord {
+  id: string;
+  network_id: string;
+  provider: OrgSsoProviderType;
+  domain: string;
+  issuer_url: string;
+  client_id: string;
+  enforce_sso: boolean;
+  default_role: "admin" | "member";
+  enabled: boolean;
+  created_at: number;
+}
+
+export interface FleetConfigExport {
+  version: 1;
+  network: {
+    id: string;
+    name: string;
+    dns_suffix: string;
+    cidr_prefix: string;
+  };
+  default_action: "allow" | "deny";
+  rules: Array<{
+    description: string;
+    src_tag: string;
+    dst_tag: string;
+    protocol: "any" | "tcp" | "udp" | "icmp";
+    port_range: string;
+    action: "allow" | "deny";
+    enabled: boolean;
+    priority: number;
+  }>;
+  ipam: {
+    pools: Array<{ name: string; cidr: string; tag_match: string | null }>;
+    reservations: Array<{ ipv4: string; hostname: string; tags: string[]; owner_email: string | null }>;
+  };
+  fleet_policy: Omit<FleetPolicyRecord, "network_id" | "updated_at">;
 }

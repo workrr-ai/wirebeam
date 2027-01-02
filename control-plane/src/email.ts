@@ -5,8 +5,38 @@ export interface EmailPayload {
   html?: string;
 }
 
-const FROM = { email: "login@wirebeam.io", name: "Wirebeam" };
-const REPLY_TO = { email: "support@wirebeam.io", name: "Wirebeam Support" };
+function readEnvString(env: Env | undefined, key: string): string | undefined {
+  if (!env) return undefined;
+  const val = (env as unknown as Record<string, unknown>)[key];
+  return typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined;
+}
+
+function resolveEmailConfig(env?: Env): {
+  from: { email: string; name: string };
+  replyTo: { email: string; name: string };
+  brandUrl: string;
+  brandHost: string;
+} {
+  const fromEmail = readEnvString(env, "EMAIL_FROM") ?? "login@wirebeam.io";
+  const fromName = readEnvString(env, "EMAIL_FROM_NAME") ?? "Wirebeam";
+  const replyToEmail = readEnvString(env, "EMAIL_REPLY_TO") ?? "support@wirebeam.io";
+  const replyToName = readEnvString(env, "EMAIL_REPLY_TO_NAME") ?? "Wirebeam Support";
+  const rawBase = readEnvString(env, "PUBLIC_BASE_URL");
+  const rootDom = readEnvString(env, "DNS_ROOT_DOMAIN");
+  const brandUrl = (rawBase ?? (rootDom ? `https://${rootDom}` : "https://wirebeam.io")).replace(/\/+$/, "");
+  let brandHost = "wirebeam.io";
+  try {
+    brandHost = new URL(brandUrl).hostname;
+  } catch {
+    brandHost = rootDom ?? "wirebeam.io";
+  }
+  return {
+    from: { email: fromEmail, name: fromName },
+    replyTo: { email: replyToEmail, name: replyToName },
+    brandUrl,
+    brandHost,
+  };
+}
 
 /**
  * Sends a transactional email via Cloudflare Email Sending when the `EMAIL` binding
@@ -33,20 +63,30 @@ export async function sendEmailIfConfigured(
     return { sent: false, reason: "email_binding_not_configured" };
   }
 
+  const cfg = resolveEmailConfig(env);
   try {
     await emailBinding.send({
-      from: FROM,
+      from: cfg.from,
       to: payload.to,
-      replyTo: REPLY_TO,
+      replyTo: cfg.replyTo,
       subject: payload.subject,
       text: payload.text,
       html: payload.html,
     });
     return { sent: true };
   } catch (err) {
+    const reason = err instanceof Error ? err.message : "email_send_failed";
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "email.send_failed",
+        ts: new Date().toISOString(),
+        error: reason,
+      }),
+    );
     return {
       sent: false,
-      reason: err instanceof Error ? err.message : "email_send_failed",
+      reason: "email_send_failed",
     };
   }
 }
@@ -55,10 +95,14 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
 }
 
-export function renderLoginEmail(callbackUrl: string, code: string): { subject: string; text: string; html: string } {
+export function renderLoginEmail(callbackUrl: string, code: string, env?: Env): { subject: string; text: string; html: string } {
+  const cfg = resolveEmailConfig(env);
   const formatted = `${code.slice(0, 3)} ${code.slice(3)}`;
   const safeCallbackUrl = escapeHtml(callbackUrl);
   const safeCode = escapeHtml(code);
+  const safeBrandUrl = escapeHtml(cfg.brandUrl);
+  const safeBrandHost = escapeHtml(cfg.brandHost);
+  const safeReplyTo = escapeHtml(cfg.replyTo.email);
   const subject = `Your Wirebeam sign-in code: ${formatted}`;
   const text = [
     "Sign in to Wirebeam",
@@ -70,7 +114,7 @@ export function renderLoginEmail(callbackUrl: string, code: string): { subject: 
     "",
     "Both expire in 15 minutes and can only be used once. If you didn't request this, you can safely ignore this email.",
     "",
-    "Wirebeam — https://wirebeam.io (Questions? Reply to support@wirebeam.io)",
+    `Wirebeam — ${cfg.brandUrl} (Questions? Reply to ${cfg.replyTo.email})`,
   ].join("\n");
 
   const html = `<!doctype html>
@@ -86,7 +130,7 @@ export function renderLoginEmail(callbackUrl: string, code: string): { subject: 
       </p>
       <p style="margin:0;color:#71717a;font-size:12.5px;line-height:1.5;">Expires in 15 minutes and works once. If you didn't request this email, you can ignore it.</p>
       <hr style="border:none;border-top:1px solid #e4e4e7;margin:24px 0 16px;" />
-      <p style="margin:0;color:#a1a1aa;font-size:12px;line-height:1.5;">Wirebeam &middot; <a href="https://wirebeam.io" style="color:#71717a;text-decoration:none;">wirebeam.io</a> &middot; Questions? Reply to <a href="mailto:support@wirebeam.io" style="color:#71717a;text-decoration:none;">support@wirebeam.io</a></p>
+      <p style="margin:0;color:#a1a1aa;font-size:12px;line-height:1.5;">Wirebeam &middot; <a href="${safeBrandUrl}" style="color:#71717a;text-decoration:none;">${safeBrandHost}</a> &middot; Questions? Reply to <a href="mailto:${safeReplyTo}" style="color:#71717a;text-decoration:none;">${safeReplyTo}</a></p>
     </div>
   </body>
 </html>`;

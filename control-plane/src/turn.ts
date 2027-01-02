@@ -1,7 +1,8 @@
 import { resolveEdition } from "./edition";
 import { FREE_LIMITS, type SubscriptionRecord } from "./types";
 
-const TURN_TTL_SECONDS = 3600;
+const TURN_TTL_SECONDS = 900; // 15 minutes
+const GLOBAL_TURN_USER_ID = "__global__";
 const ESTIMATED_BYTES_PER_CRED = 50 * 1024 * 1024; // 50 MB conservative session reservation
 const DEFAULT_MAX_GLOBAL_TURN_BYTES = 900 * 1024 * 1024 * 1024; // 900 GB/mo safety cap inside 1,000 GB free allowance
 const MAX_SINGLE_REPORT_DIR_BYTES = 1 * 1024 * 1024 * 1024; // 1 GB defense-in-depth cap per heartbeat report direction
@@ -11,17 +12,34 @@ async function refundTurnReservation(
   userId: string,
   monthKey: string,
   bytes = ESTIMATED_BYTES_PER_CRED,
+  includeGlobal = true,
 ): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE turn_usage
-       SET credentials_issued = MAX(0, credentials_issued - 1),
-           estimated_bytes = MAX(0, estimated_bytes - ?),
-           updated_at = ?
-       WHERE user_id = ? AND month_key = ?`,
-    )
-    .bind(bytes, Date.now(), userId, monthKey)
-    .run();
+  const now = Date.now();
+  const stmts = [
+    db
+      .prepare(
+        `UPDATE turn_usage
+         SET credentials_issued = MAX(0, credentials_issued - 1),
+             estimated_bytes = MAX(0, estimated_bytes - ?),
+             updated_at = ?
+         WHERE user_id = ? AND month_key = ?`,
+      )
+      .bind(bytes, now, userId, monthKey),
+  ];
+  if (includeGlobal) {
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE turn_usage
+           SET credentials_issued = MAX(0, credentials_issued - 1),
+               estimated_bytes = MAX(0, estimated_bytes - ?),
+               updated_at = ?
+           WHERE user_id = ? AND month_key = ?`,
+        )
+        .bind(bytes, now, GLOBAL_TURN_USER_ID, monthKey),
+    );
+  }
+  await db.batch(stmts);
 }
 
 export function currentMonthKey(now = new Date()): string {
@@ -46,7 +64,7 @@ export type TurnMintResult =
     }
   | {
       ok: false;
-      code: "quota_exceeded" | "turn_not_configured" | "turn_upstream_error" | "account_suspended";
+      code: "quota_exceeded" | "turn_not_configured" | "turn_upstream_error" | "account_suspended" | "rate_limited";
       message: string;
       quota_remaining_bytes?: number;
       upgrade_url?: string;
@@ -74,9 +92,26 @@ export async function mintTurnCredentials(
     peer_id?: string | null;
   },
 ): Promise<TurnMintResult> {
-  const publicBase = readEnvString(env, "PUBLIC_BASE_URL") ?? "https://wirebeam.io";
+  const dnsRoot = readEnvString(env, "DNS_ROOT_DOMAIN");
+  const publicBase = (readEnvString(env, "PUBLIC_BASE_URL") ?? (dnsRoot ? `https://${dnsRoot}` : "https://wirebeam.io")).replace(/\/+$/, "");
   const monthKey = currentMonthKey();
   const { edition } = resolveEdition(env);
+
+  // 0.14: Basic per-device & per-user TURN credential mint rate limit when AUTH_LIMITER is bound.
+  const limiter = (env as unknown as { AUTH_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> } }).AUTH_LIMITER;
+  if (limiter && typeof limiter.limit === "function") {
+    const [devLim, usrLim] = await Promise.all([
+      limiter.limit({ key: `turn:${params.node_id}` }),
+      limiter.limit({ key: `turn-user:${params.owner_user_id}` }),
+    ]);
+    if (!devLim.success || !usrLim.success) {
+      return {
+        ok: false,
+        code: "rate_limited",
+        message: "Too many relay credential requests. Please wait a minute.",
+      };
+    }
+  }
 
   const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE user_id = ?")
     .bind(params.owner_user_id)
@@ -93,6 +128,7 @@ export async function mintTurnCredentials(
   const usage = await getMonthlyTurnUsage(env.DB, params.owner_user_id, monthKey);
   const remaining = Math.max(0, quotaBytes - usage.estimated_bytes);
 
+  let maxGlobalBytes = DEFAULT_MAX_GLOBAL_TURN_BYTES;
   if (edition === "hosted") {
     if (usage.estimated_bytes >= quotaBytes) {
       return {
@@ -106,22 +142,8 @@ export async function mintTurnCredentials(
 
     const rawGlobalCap = readEnvString(env, "MAX_GLOBAL_TURN_BYTES");
     const parsedGlobalCap = rawGlobalCap ? Number(rawGlobalCap) : NaN;
-    const maxGlobalBytes =
+    maxGlobalBytes =
       Number.isFinite(parsedGlobalCap) && parsedGlobalCap > 0 ? parsedGlobalCap : DEFAULT_MAX_GLOBAL_TURN_BYTES;
-    const globalRow = await env.DB.prepare(
-      "SELECT COALESCE(SUM(estimated_bytes), 0) AS total FROM turn_usage WHERE month_key = ?",
-    )
-      .bind(monthKey)
-      .first<{ total: number }>();
-    if (Number(globalRow?.total ?? 0) >= maxGlobalBytes) {
-      return {
-        ok: false,
-        code: "quota_exceeded",
-        message: "Global relay safety cap reached for this month (direct P2P WireGuard still works).",
-        quota_remaining_bytes: 0,
-        upgrade_url: `${publicBase}/?view=billing`,
-      };
-    }
   }
 
   const keyId = readEnvString(env, "TURN_KEY_ID");
@@ -135,7 +157,7 @@ export async function mintTurnCredentials(
     };
   }
 
-  // SC-07: Atomically reserve ESTIMATED_BYTES_PER_CRED in D1 before calling Cloudflare TURN API.
+  // SC-07 / 5.3: Atomically reserve ESTIMATED_BYTES_PER_CRED for both user and __global__ row in D1.
   const now = Date.now();
   if (edition === "hosted") {
     const reserveRes = await env.DB.prepare(
@@ -158,23 +180,66 @@ export async function mintTurnCredentials(
         upgrade_url: `${publicBase}/?view=billing`,
       };
     }
-  } else {
-    await env.DB.prepare(
+
+    const globalReserveRes = await env.DB.prepare(
       `INSERT INTO turn_usage (user_id, month_key, credentials_issued, estimated_bytes, updated_at)
-       VALUES (?, ?, 1, ?, ?)
+       SELECT ?, ?, 1, ?, ?
+       WHERE ? <= ?
        ON CONFLICT(user_id, month_key) DO UPDATE SET
          credentials_issued = turn_usage.credentials_issued + 1,
          estimated_bytes = turn_usage.estimated_bytes + excluded.estimated_bytes,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       WHERE turn_usage.estimated_bytes + excluded.estimated_bytes <= ?`,
     )
-      .bind(params.owner_user_id, monthKey, ESTIMATED_BYTES_PER_CRED, now)
+      .bind(
+        GLOBAL_TURN_USER_ID,
+        monthKey,
+        ESTIMATED_BYTES_PER_CRED,
+        now,
+        ESTIMATED_BYTES_PER_CRED,
+        maxGlobalBytes,
+        maxGlobalBytes,
+      )
       .run();
+    if (!globalReserveRes.meta.changes) {
+      await refundTurnReservation(env.DB, params.owner_user_id, monthKey, ESTIMATED_BYTES_PER_CRED, false).catch(() => {});
+      return {
+        ok: false,
+        code: "quota_exceeded",
+        message: "Global relay safety cap reached for this month (direct P2P WireGuard still works).",
+        quota_remaining_bytes: 0,
+        upgrade_url: `${publicBase}/?view=billing`,
+      };
+    }
+  } else {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO turn_usage (user_id, month_key, credentials_issued, estimated_bytes, updated_at)
+         VALUES (?, ?, 1, ?, ?)
+         ON CONFLICT(user_id, month_key) DO UPDATE SET
+           credentials_issued = turn_usage.credentials_issued + 1,
+           estimated_bytes = turn_usage.estimated_bytes + excluded.estimated_bytes,
+           updated_at = excluded.updated_at`,
+      ).bind(params.owner_user_id, monthKey, ESTIMATED_BYTES_PER_CRED, now),
+      env.DB.prepare(
+        `INSERT INTO turn_usage (user_id, month_key, credentials_issued, estimated_bytes, updated_at)
+         VALUES (?, ?, 1, ?, ?)
+         ON CONFLICT(user_id, month_key) DO UPDATE SET
+           credentials_issued = turn_usage.credentials_issued + 1,
+           estimated_bytes = turn_usage.estimated_bytes + excluded.estimated_bytes,
+           updated_at = excluded.updated_at`,
+      ).bind(GLOBAL_TURN_USER_ID, monthKey, ESTIMATED_BYTES_PER_CRED, now),
+    ]);
   }
 
   const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`;
-  let response: Response;
+  let body: {
+    iceServers?:
+      | { urls?: string[] | string; username?: string; credential?: string }
+      | Array<{ urls?: string[] | string; username?: string; credential?: string }>;
+  };
   try {
-    response = await fetch(url, {
+    const response = await fetch(url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiToken}`,
@@ -183,31 +248,36 @@ export async function mintTurnCredentials(
       body: JSON.stringify({ ttl: TURN_TTL_SECONDS }),
       signal: AbortSignal.timeout(10_000),
     });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      await refundTurnReservation(env.DB, params.owner_user_id, monthKey).catch(() => {});
+      return {
+        ok: false,
+        code: "turn_upstream_error",
+        message: `Realtime TURN API returned HTTP ${response.status}.`,
+        quota_remaining_bytes: remaining,
+      };
+    }
+    body = (await response.json()) as typeof body;
   } catch (err) {
     await refundTurnReservation(env.DB, params.owner_user_id, monthKey).catch(() => {});
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "turn.upstream_exception",
+        ts: new Date().toISOString(),
+        network_id: params.network_id,
+        node_id: params.node_id,
+        error: err instanceof Error ? err.message : "unknown_error",
+      }),
+    );
     return {
       ok: false,
       code: "turn_upstream_error",
-      message: err instanceof Error ? err.message : "Failed to reach Cloudflare Realtime TURN API.",
+      message: "Failed to reach relay credential service.",
       quota_remaining_bytes: remaining,
     };
   }
-
-  if (!response.ok) {
-    await refundTurnReservation(env.DB, params.owner_user_id, monthKey).catch(() => {});
-    return {
-      ok: false,
-      code: "turn_upstream_error",
-      message: `Realtime TURN API returned HTTP ${response.status}.`,
-      quota_remaining_bytes: remaining,
-    };
-  }
-
-  const body = (await response.json()) as {
-    iceServers?:
-      | { urls?: string[] | string; username?: string; credential?: string }
-      | Array<{ urls?: string[] | string; username?: string; credential?: string }>;
-  };
 
   const serverObj = Array.isArray(body.iceServers)
     ? body.iceServers.find((s) => s.username && s.credential) ?? body.iceServers[0]
@@ -284,6 +354,15 @@ export async function recordTurnBytes(
            updated_at = excluded.updated_at`,
       )
       .bind(params.owner_user_id, monthKey, totalDelta, now),
+    db
+      .prepare(
+        `INSERT INTO turn_usage (user_id, month_key, credentials_issued, estimated_bytes, updated_at)
+         VALUES (?, ?, 0, ?, ?)
+         ON CONFLICT(user_id, month_key) DO UPDATE SET
+           estimated_bytes = turn_usage.estimated_bytes + excluded.estimated_bytes,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(GLOBAL_TURN_USER_ID, monthKey, totalDelta, now),
     db
       .prepare(
         `INSERT INTO turn_byte_reports (id, user_id, network_id, node_id, month_key, tx_bytes, rx_bytes, created_at)

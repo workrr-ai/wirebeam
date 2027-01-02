@@ -2,7 +2,7 @@
 
 **SSO Apps** turns Wirebeam into a standard **OpenID Connect 1.0 (OIDC)** identity and device-posture provider—letting any web app enforce live Wirebeam VPN membership and device tags with **zero DNS changes required**.
 
-> **Availability:** Included on **Hosted Pro (`$20/mo` flat, unlimited users)**.
+> **Availability:** Included on **Hosted Pro (`$20/mo` flat, unlimited users)** via the private `CLOUD_PRO` extension (`wirebeam-cloud`). OIDC discovery/JWKS/OAuth endpoints are not served by self-hosted MIT Workers (they return `404`).
 
 Manage apps in **Dashboard → SSO Apps**.
 
@@ -109,4 +109,4 @@ export default {
 };
 ```
 
-> **Tip:** Point `env.WB_JWKS_URL` at `https://api.wirebeam.io/jwks.json` (or your self-hosted Worker's `/jwks.json`) and register your Worker's callback URL under **Dashboard → SSO Apps**.
+> **Tip:** Point `env.WB_JWKS_URL` at `https://api.wirebeam.io/.well-known/jwks.json` and register your Worker's callback URL under **Dashboard → SSO Apps**. OIDC/JWKS endpoints require Hosted Wirebeam Cloud (`CLOUD_PRO`); self-hosted MIT Workers return `404`.

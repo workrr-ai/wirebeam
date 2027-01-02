@@ -1,11 +1,10 @@
-import { authenticateRequest, extractCookieToken, isUserSuspended, readJwtSecret } from "./auth";
+import { authenticateRequest, extractCookieToken, readJwtSecret, readJwtSecrets } from "./auth";
 import { resolveEdition } from "./edition";
 import { signJwt, verifyJwt } from "./crypto";
-import { getMonthlyTurnUsage, recordTurnBytes } from "./turn";
+import { currentMonthKey, recordTurnBytes } from "./turn";
 import {
   FREE_LIMITS,
   type AuthClaims,
-  type SubscriptionRecord,
   type TunnelAccessMode,
   type TunnelDnsStatus,
   type TunnelRecord,
@@ -88,6 +87,9 @@ export type TunnelJoinedRow = {
   owner_user_id: string;
   do_id: string;
   cidr_prefix: string;
+  owner_sub_status?: string | null;
+  owner_turn_quota_bytes?: number | null;
+  owner_turn_used_bytes?: number | null;
 };
 
 export function rowToTunnel(
@@ -149,23 +151,24 @@ export function isControlPlaneHost(hostname: string, env: Env): boolean {
   if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
   const root = (((env as unknown as Record<string, unknown>).DNS_ROOT_DOMAIN as string | undefined) ?? "wirebeam.io")
     .trim()
-    .toLowerCase();
-  if (
-    h === root ||
-    h === `www.${root}` ||
-    h === `app.${root}` ||
-    h === `api.${root}` ||
-    h === `dev.${root}` ||
-    h === `ai.${root}`
-  ) {
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+  if (root && (h === root || h.endsWith(`.${root}`))) {
     return true;
   }
   const pubBase = ((env as unknown as Record<string, unknown>).PUBLIC_BASE_URL as string | undefined) ?? "";
   if (pubBase) {
     try {
-      if (h === new URL(pubBase).hostname.toLowerCase()) return true;
+      const pubHost = new URL(pubBase).hostname.toLowerCase().replace(/\.+$/, "");
+      if (pubHost && h === pubHost) return true;
     } catch {
       // Ignore malformed PUBLIC_BASE_URL.
+    }
+  }
+  // 0.19: Reject base tunnel domains and multi-level subdomains as custom domains.
+  for (const baseDomain of getTunnelBaseDomains(env)) {
+    if (h === baseDomain || h.endsWith(`.${baseDomain}`)) {
+      return true;
     }
   }
   return false;
@@ -195,6 +198,10 @@ function getPublicBaseUrl(env: Env, fallbackUrl?: string): string {
   const raw = (env as unknown as Record<string, unknown>).PUBLIC_BASE_URL;
   if (typeof raw === "string" && raw.trim().length > 0) {
     return raw.trim().replace(/\/+$/, "");
+  }
+  const dnsRoot = (env as unknown as Record<string, unknown>).DNS_ROOT_DOMAIN;
+  if (typeof dnsRoot === "string" && dnsRoot.trim().length > 0) {
+    return `https://${dnsRoot.trim().replace(/^\.+|\.+$/g, "")}`;
   }
   if (fallbackUrl) {
     try {
@@ -358,21 +365,81 @@ export function validateTunnelTargetHost(rawHost: string, meshCidr: string): str
 
 export function safeReturnTo(raw: string | null): string {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
-  if (/[\r\n\0]/.test(raw)) return "/";
-  return raw;
+  if (/[\\\x00-\x1f\x7f]/.test(raw)) return "/";
+  try {
+    const parsed = new URL(raw, "https://placeholder.invalid");
+    if (parsed.origin !== "https://placeholder.invalid") return "/";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
 }
 
 export function stripTunnelAuthCookie(cookieHeader: string): string {
   const parts = cookieHeader
     .split(";")
     .map((p) => p.trim())
-    .filter((p) => p.length > 0 && !p.startsWith(`${TUNNEL_COOKIE_NAME}=`));
+    .filter(
+      (p) =>
+        p.length > 0 &&
+        !p.startsWith(`${TUNNEL_COOKIE_NAME}=`) &&
+        !p.startsWith("wb_tunnel=") &&
+        !p.startsWith("wb_session="),
+    );
   return parts.join("; ");
 }
 
+function sanitizeUpstreamSetCookie(rawCookie: string): string | null {
+  const segments = rawCookie
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return null;
+  const pair = segments[0]!;
+  const eq = pair.indexOf("=");
+  const name = (eq === -1 ? pair : pair.slice(0, eq)).trim().toLowerCase();
+  if (name === TUNNEL_COOKIE_NAME.toLowerCase() || name === "wb_tunnel" || name === "wb_session") {
+    return null;
+  }
+  const kept = [pair];
+  for (let i = 1; i < segments.length; i++) {
+    const attr = segments[i]!;
+    if (/^domain\s*=/i.test(attr)) continue;
+    kept.push(attr);
+  }
+  return kept.join("; ");
+}
+
+function applyTunnelSecurityHeaders(
+  headers: Headers,
+  opts?: { noReferrer?: boolean; denyFrame?: boolean },
+): void {
+  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  if (!headers.has("X-Content-Type-Options")) {
+    headers.set("X-Content-Type-Options", "nosniff");
+  }
+  if (opts?.noReferrer) {
+    headers.set("Referrer-Policy", "no-referrer");
+  }
+  if (opts?.denyFrame) {
+    headers.set("X-Frame-Options", "DENY");
+  }
+}
+
+const SENSITIVE_INGRESS_HEADERS = new Set([
+  "x-wirebeam-user",
+  "cf-connecting-ip",
+  "cf-ray",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+  "true-client-ip",
+]);
+
 export function stripHopByHopHeaders(
   headers: Headers | ReadonlyArray<readonly string[]>,
-  opts?: { stripTunnelCookie?: boolean; stripSensitiveIngress?: boolean },
+  opts?: { stripTunnelCookie?: boolean; stripSensitiveIngress?: boolean; stripAuthorization?: boolean },
 ): Array<[string, string]> {
   const entries = headers instanceof Headers ? Array.from(headers.entries()) : headers;
   const out: Array<[string, string]> = [];
@@ -394,7 +461,10 @@ export function stripHopByHopHeaders(
     const v = entry[1]!;
     const lower = k.toLowerCase();
     if (HOP_BY_HOP_HEADERS.has(lower) || dynamicHop.has(lower)) continue;
-    if (opts?.stripSensitiveIngress && (lower === "x-wirebeam-user" || lower === "cf-connecting-ip" || lower === "cf-ray")) {
+    if (opts?.stripSensitiveIngress && SENSITIVE_INGRESS_HEADERS.has(lower)) {
+      continue;
+    }
+    if (opts?.stripAuthorization && lower === "authorization") {
       continue;
     }
     if (opts?.stripTunnelCookie && lower === "cookie") {
@@ -403,27 +473,6 @@ export function stripHopByHopHeaders(
       continue;
     }
     out.push([k, v]);
-  }
-  return out;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  if (bytes.byteLength === 0) return "";
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  if (!b64) return new Uint8Array(0);
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
   }
   return out;
 }
@@ -445,22 +494,32 @@ async function verifyScopedTunnelJwt(
 ): Promise<AuthClaims | null> {
   let claims: AuthClaims | null;
   try {
-    claims = await verifyJwt<AuthClaims>(token, readJwtSecret(env));
+    claims = await verifyJwt<AuthClaims>(token, readJwtSecrets(env));
   } catch {
     return null;
   }
   if (!claims || claims.scope !== expectedScope) return null;
   if (claims.tunnel_id !== tunnel.id || claims.network_id !== tunnel.network_id) return null;
   if (typeof claims.sub !== "string" || !claims.sub) return null;
-  if (typeof claims.tv === "number") {
-    const userRow = await env.DB.prepare("SELECT token_version FROM users WHERE id = ?")
-      .bind(claims.sub)
-      .first<{ token_version: number }>();
-    if (!userRow || userRow.token_version !== claims.tv) return null;
-  }
-  if (await isUserSuspended(env.DB, claims.sub)) return null;
-  const isMember = await isUserMemberOfNetwork(env.DB, tunnel.network_id, tunnel.owner_user_id, claims.sub);
-  if (!isMember) return null;
+  if (typeof claims.tv !== "number" || !Number.isInteger(claims.tv)) return null;
+  // 5.11: Combine token_version, suspension status, and network membership check into one D1 query.
+  const row = await env.DB.prepare(
+    `SELECT
+       u.token_version,
+       s.status AS sub_status,
+       CASE
+         WHEN ? = u.id THEN 1
+         ELSE (SELECT 1 FROM network_members nm WHERE nm.network_id = ? AND nm.user_id = u.id LIMIT 1)
+       END AS is_member
+     FROM users u
+     LEFT JOIN subscriptions s ON s.user_id = u.id
+     WHERE u.id = ?`,
+  )
+    .bind(tunnel.owner_user_id, tunnel.network_id, claims.sub)
+    .first<{ token_version: number; sub_status: string | null; is_member: number | null }>();
+  if (!row || row.token_version !== claims.tv) return null;
+  if (row.sub_status === "suspended") return null;
+  if (row.is_member !== 1) return null;
   return claims;
 }
 
@@ -470,44 +529,41 @@ function wantsHtml(request: Request): boolean {
 }
 
 function renderTunnelError(status: number, title: string, message: string, request: Request): Response {
+  const headers = new Headers({
+    "cache-control": "no-store",
+  });
+  applyTunnelSecurityHeaders(headers, { noReferrer: true, denyFrame: true });
   if (wantsHtml(request)) {
     const escapeHtml = (s: string) =>
       s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    headers.set("content-type", "text/html; charset=utf-8");
     return new Response(
       `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} — Wirebeam Tunnel</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1020;color:#e5e7eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px}.card{max-width:460px;background:#111827;border:1px solid #1f2937;border-radius:14px;padding:28px}.code{color:#60a5fa;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}h1{font-size:20px;margin:8px 0 10px}p{color:#9ca3af;font-size:14px;line-height:1.5;margin:0}</style></head><body><div class="card"><div class="code">HTTP ${status}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></div></body></html>`,
-      {
-        status,
-        headers: {
-          "content-type": "text/html; charset=utf-8",
-          "x-content-type-options": "nosniff",
-          "cache-control": "no-store",
-        },
-      },
+      { status, headers },
     );
   }
-  return new Response(JSON.stringify({ error: message }), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
-    },
-  });
+  headers.set("content-type", "application/json; charset=utf-8");
+  return new Response(JSON.stringify({ error: message }), { status, headers });
 }
 
 async function lookupTunnelBySlug(db: D1Database, slug: string, domain: string): Promise<TunnelJoinedRow | null> {
-  const normSlug = slug.toLowerCase();
-  const normDomain = domain.toLowerCase();
+  const normSlug = slug.trim().toLowerCase();
+  const normDomain = domain.trim().toLowerCase();
+  if (!normSlug || !normDomain) return null;
   return db
     .prepare(
-      `SELECT t.*, n.owner_user_id, n.do_id, n.cidr_prefix
+      `SELECT t.*, n.owner_user_id, n.do_id, n.cidr_prefix,
+              s.status AS owner_sub_status,
+              s.turn_quota_bytes AS owner_turn_quota_bytes,
+              COALESCE(tu.estimated_bytes, 0) AS owner_turn_used_bytes
        FROM tunnels t
        JOIN networks n ON n.id = t.network_id
-       WHERE t.slug = ? AND (t.domain = ? OR t.domain = '')
-       ORDER BY CASE WHEN t.domain = ? THEN 0 ELSE 1 END
+       LEFT JOIN subscriptions s ON s.user_id = n.owner_user_id
+       LEFT JOIN turn_usage tu ON tu.user_id = n.owner_user_id AND tu.month_key = ?
+       WHERE t.slug = ? AND t.domain = ?
        LIMIT 1`,
     )
-    .bind(normSlug, normDomain, normDomain)
+    .bind(currentMonthKey(), normSlug, normDomain)
     .first<TunnelJoinedRow>();
 }
 
@@ -577,7 +633,12 @@ export async function handleTunnelAuthHandoff(request: Request, env: Env): Promi
   const callbackUrl = new URL(`https://${callbackHost}/__wirebeam_auth/callback`);
   callbackUrl.searchParams.set("token", handoffJwt);
   callbackUrl.searchParams.set("return_to", returnTo);
-  return Response.redirect(callbackUrl.toString(), 302);
+  const redirHeaders = new Headers({
+    Location: callbackUrl.toString(),
+    "Cache-Control": "no-store",
+  });
+  applyTunnelSecurityHeaders(redirHeaders, { noReferrer: true, denyFrame: true });
+  return new Response(null, { status: 302, headers: redirHeaders });
 }
 
 export async function handleTunnelIngress(
@@ -605,13 +666,18 @@ export async function handleCustomDomainTunnelIngress(
   }
   if (isControlPlaneHost(hostname, env)) return null;
   const tunnel = await env.DB.prepare(
-    `SELECT t.*, n.owner_user_id, n.do_id, n.cidr_prefix
+    `SELECT t.*, n.owner_user_id, n.do_id, n.cidr_prefix,
+            s.status AS owner_sub_status,
+            s.turn_quota_bytes AS owner_turn_quota_bytes,
+            COALESCE(tu.estimated_bytes, 0) AS owner_turn_used_bytes
      FROM tunnels t
      JOIN networks n ON n.id = t.network_id
+     LEFT JOIN subscriptions s ON s.user_id = n.owner_user_id
+     LEFT JOIN turn_usage tu ON tu.user_id = n.owner_user_id AND tu.month_key = ?
      WHERE t.custom_hostname = ?
      LIMIT 1`,
   )
-    .bind(hostname)
+    .bind(currentMonthKey(), hostname)
     .first<TunnelJoinedRow>();
   if (!tunnel) return null;
   if (tunnel.enabled !== 1) {
@@ -655,18 +721,25 @@ async function proxyTunnelRequest(
       "Set-Cookie": `${TUNNEL_COOKIE_NAME}=${encodeURIComponent(sessionJwt)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${TUNNEL_SESSION_TTL_SECONDS}`,
       "Cache-Control": "no-store",
     });
+    applyTunnelSecurityHeaders(headers, { noReferrer: true, denyFrame: true });
     return new Response(null, { status: 302, headers });
   }
 
   // Step 2: Private tunnel authentication check.
   let authedUserId: string | null = null;
+  let authSource: "cookie" | "bearer" | null = null;
   if (tunnel.access_mode === "private") {
     let candidate = extractCookieToken(request, TUNNEL_COOKIE_NAME);
-    if (!candidate) {
+    if (candidate) {
+      authSource = "cookie";
+    } else {
       const authHeader = request.headers.get("authorization");
       if (authHeader) {
         const m = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-        if (m?.[1]?.trim()) candidate = m[1].trim();
+        if (m?.[1]?.trim()) {
+          candidate = m[1].trim();
+          authSource = "bearer";
+        }
       }
     }
     const verified = candidate ? await verifyScopedTunnelJwt(candidate, "tunnel", tunnel, env) : null;
@@ -678,25 +751,45 @@ async function proxyTunnelRequest(
         authUrl.searchParams.set("tunnel_id", tunnel.id);
         authUrl.searchParams.set("return_to", `${url.pathname}${url.search}`);
         if (customHost) authUrl.searchParams.set("host", customHost);
-        return Response.redirect(authUrl.toString(), 302);
+        const redirHeaders = new Headers({
+          Location: authUrl.toString(),
+          "Cache-Control": "no-store",
+        });
+        applyTunnelSecurityHeaders(redirHeaders, { noReferrer: true, denyFrame: true });
+        return new Response(null, { status: 302, headers: redirHeaders });
       }
       return renderTunnelError(401, "Authentication Required", "Sign in to access this private Wirebeam tunnel.", request);
+    }
+    // 0.7: Mitigate same-site CSRF from sibling *.wirebeam.app / *.wirebeam.dev tunnels.
+    const reqMethod = request.method.toUpperCase();
+    if (authSource === "cookie" && reqMethod !== "GET" && reqMethod !== "HEAD" && reqMethod !== "OPTIONS") {
+      const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+      if (secFetchSite === "cross-site" || secFetchSite === "same-site") {
+        return renderTunnelError(403, "Forbidden", "Cross-site tunnel request rejected.", request);
+      }
+      const origin = request.headers.get("origin");
+      if (origin) {
+        try {
+          if (new URL(origin).origin.toLowerCase() !== url.origin.toLowerCase()) {
+            return renderTunnelError(403, "Forbidden", "Cross-origin tunnel request rejected.", request);
+          }
+        } catch {
+          return renderTunnelError(403, "Forbidden", "Invalid Origin header.", request);
+        }
+      }
     }
     authedUserId = verified.sub;
   }
 
-  // Step 3: Hosted edition quota & suspension check (shares monthly relay cap).
+  // Step 3: Hosted edition quota & suspension check (shares monthly relay cap; loaded via lookup JOIN).
   const { edition } = resolveEdition(env);
   if (edition === "hosted") {
-    const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE user_id = ?")
-      .bind(tunnel.owner_user_id)
-      .first<SubscriptionRecord>();
-    if (sub?.status === "suspended") {
+    if (tunnel.owner_sub_status === "suspended") {
       return renderTunnelError(403, "Account Suspended", "This tunnel's owner account is suspended.", request);
     }
-    const quotaBytes = sub?.turn_quota_bytes ?? FREE_LIMITS.turn_quota_bytes;
-    const usage = await getMonthlyTurnUsage(env.DB, tunnel.owner_user_id);
-    if (usage.estimated_bytes >= quotaBytes) {
+    const quotaBytes = tunnel.owner_turn_quota_bytes ?? FREE_LIMITS.turn_quota_bytes;
+    const usedBytes = Number(tunnel.owner_turn_used_bytes ?? 0);
+    if (usedBytes >= quotaBytes) {
       return renderTunnelError(
         429,
         "Monthly Data Cap Reached",
@@ -718,17 +811,40 @@ async function proxyTunnelRequest(
   const method = request.method.toUpperCase();
   let bodyBytes = new Uint8Array(0);
   if (method !== "GET" && method !== "HEAD" && request.body) {
-    const buf = new Uint8Array(await request.arrayBuffer());
-    if (buf.byteLength > MAX_TUNNEL_REQUEST_BYTES) {
-      return renderTunnelError(413, "Payload Too Large", "Request body exceeds the 10 MB tunnel limit.", request);
+    // 0.12: Stream request body with hard byte bound so chunked uploads cannot OOM the Worker.
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > MAX_TUNNEL_REQUEST_BYTES) {
+          await reader.cancel().catch(() => {});
+          return renderTunnelError(413, "Payload Too Large", "Request body exceeds the 10 MB tunnel limit.", request);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
     }
-    bodyBytes = buf;
+    if (total > 0) {
+      bodyBytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bodyBytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    }
   }
 
   // Step 5: Sanitize forwarded headers and proxy through NetworkDO.
   const forwardHeaders = stripHopByHopHeaders(request.headers, {
     stripTunnelCookie: true,
     stripSensitiveIngress: true,
+    stripAuthorization: authSource === "bearer",
   });
   forwardHeaders.push(["x-forwarded-proto", "https"]);
   forwardHeaders.push(["x-forwarded-host", url.host]);
@@ -741,6 +857,7 @@ async function proxyTunnelRequest(
   }
 
   const stub = env.NETWORK_DO.getByName(tunnel.do_id);
+  // 5.1: Pass raw Uint8Array directly across Worker->DO RPC (no base64 round-trips).
   const proxyRes = await stub.proxyTunnelHttp({
     tunnel_id: tunnel.id,
     node_id: tunnel.node_id,
@@ -750,7 +867,7 @@ async function proxyTunnelRequest(
     method,
     path: `${url.pathname}${url.search}`,
     headers: forwardHeaders,
-    body_b64: bytesToBase64(bodyBytes),
+    body: bodyBytes,
   });
 
   if (edition === "hosted" && proxyRes.bytes_tx + proxyRes.bytes_rx > 0) {
@@ -768,9 +885,19 @@ async function proxyTunnelRequest(
   }
 
   if (!proxyRes.ok) {
+    const title =
+      proxyRes.status === 504
+        ? "Gateway Timeout"
+        : proxyRes.status === 429
+          ? "Too Many Requests"
+          : proxyRes.status === 503
+            ? "Service Unavailable"
+            : proxyRes.status === 413
+              ? "Payload Too Large"
+              : "Bad Gateway";
     return renderTunnelError(
       proxyRes.status || 502,
-      proxyRes.status === 504 ? "Gateway Timeout" : "Bad Gateway",
+      title,
       proxyRes.error || "Unable to reach the target device.",
       request,
     );
@@ -779,19 +906,21 @@ async function proxyTunnelRequest(
   const resHeaders = new Headers();
   for (const [k, v] of stripHopByHopHeaders(proxyRes.headers)) {
     try {
+      if (k.toLowerCase() === "set-cookie") {
+        const sanitized = sanitizeUpstreamSetCookie(v);
+        if (sanitized) resHeaders.append(k, sanitized);
+        continue;
+      }
       resHeaders.append(k, v);
     } catch {
       // Skip invalid header names/values from upstream.
     }
   }
-  if (!resHeaders.has("x-content-type-options")) {
-    resHeaders.set("x-content-type-options", "nosniff");
-  }
+  applyTunnelSecurityHeaders(resHeaders);
 
   const noBodyStatus = proxyRes.status === 204 || proxyRes.status === 304 || method === "HEAD";
   if (noBodyStatus) {
     return new Response(null, { status: proxyRes.status, headers: resHeaders });
   }
-  const respBytes = base64ToBytes(proxyRes.body_b64);
-  return new Response(respBytes, { status: proxyRes.status, headers: resHeaders });
+  return new Response(proxyRes.body, { status: proxyRes.status, headers: resHeaders });
 }

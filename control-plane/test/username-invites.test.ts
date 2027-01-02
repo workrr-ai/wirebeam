@@ -93,11 +93,11 @@ describe("Username-only invites", () => {
     const pendingBody = (await pendingRes.json()) as {
       invites: Array<{ id: string; email: string | null; username: string | null; display_name: string | null }>;
     };
-    const foundInv = pendingBody.invites.find((i) => i.id === inv1.invite_id);
-    expect(foundInv).toBeDefined();
-    expect(foundInv?.email).toBeNull();
-    expect(foundInv?.username).toBe("alice");
-    expect(foundInv?.display_name).toBe("Alice Worker");
+    const foundInv = pendingBody.invites.find((i) => i.id === inv1.invite_id)!;
+    expect(foundInv.id).toBe(inv1.invite_id);
+    expect(foundInv.email).toBeNull();
+    expect(foundInv.username).toBe("alice");
+    expect(foundInv.display_name).toBe("Alice Worker");
 
     // Accept invite #1
     const tok1 = new URL(inv1.invite_url).searchParams.get("token")!;

@@ -14,15 +14,15 @@ This document describes Wirebeam's trust boundaries, cryptographic guarantees, d
 |  - Peer-UID-gated IPC     |                                                      |
 +---------------------------+                                                      |
                                                                        +----------------------------+
-                                                                       |  Admin Plane (Separate)    |
-                                                                       |  - Super-admin allowlist   |
+                                                                       |  wirebeam-cloud (Private)  |
+                                                                       |  - Pro, OIDC & operator    |
                                                                        |  - Salted OTP + CF Access  |
                                                                        +----------------------------+
 ```
 
 - **Untrusted Relay / Network Path:** Both direct peer UDP links and fallback Cloudflare Realtime TURN / WSS relays only carry opaque WireGuard ciphertext. Neither relays nor the control plane possess device private keys.
 - **Per-Network Isolation:** Each mesh network is backed by its own Cloudflare Durable Object (`NetworkDO`) with isolated SQLite state and WebSocket sessions.
-- **Separate Admin Plane:** Operator tooling runs in a dedicated Worker (`admin-plane`) behind email allowlisting, salted one-time codes with 5-attempt lockout, and optional Cloudflare Access RS256 verification.
+- **Separate Private Cloud / Operator Plane:** Hosted Pro, OIDC, and operator tooling run in the private `wirebeam-cloud` Worker (bound via `CLOUD_PRO`) behind email allowlisting, salted one-time codes with 5-attempt lockout, and optional Cloudflare Access RS256 verification.
 
 ## 2. Key Lifecycle
 

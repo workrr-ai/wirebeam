@@ -15,6 +15,7 @@ const NAT_PMP_OPCODE_EXT_ADDR: u8 = 0;
 const NAT_PMP_OPCODE_MAP_UDP: u8 = 1;
 
 const SSDP_MULTICAST_ADDR: &str = "239.255.255.250:1900";
+const MAX_SSDP_LOCATIONS: usize = 8;
 const DEFAULT_LIFETIME_SECS: u32 = 3600;
 const PER_PROTOCOL_TIMEOUT: Duration = Duration::from_millis(800);
 
@@ -52,10 +53,42 @@ fn is_mesh_ip(ip: Ipv4Addr, self_mesh_ip: Ipv4Addr) -> bool {
     ip == self_mesh_ip || (o[0] == 10 && o[1] == 13) || (o[0] == 100 && (o[1] & 0xC0) == 64)
 }
 
+fn is_globally_routable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let cgnat = o[0] == 100 && (o[1] & 0xC0) == 64;
+            let benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            o[0] != 0
+                && !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_multicast()
+                && !v4.is_broadcast()
+                && !cgnat
+                && !benchmark
+                && o[0] < 240
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_globally_routable_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            let link_local = (s[0] & 0xFFC0) == 0xFE80;
+            let ula = (s[0] & 0xFE00) == 0xFC00;
+            !v6.is_unspecified()
+                && !v6.is_loopback()
+                && !v6.is_multicast()
+                && !link_local
+                && !ula
+        }
+    }
+}
+
 fn find_local_lan_ip(self_mesh_ip: Ipv4Addr) -> Option<Ipv4Addr> {
     let ifaces = if_addrs::get_if_addrs().ok()?;
     for iface in ifaces {
-        if iface.is_loopback() {
+        if iface.is_loopback() || crate::ice::is_virtual_or_vpn_iface(&iface.name) {
             continue;
         }
         if let IpAddr::V4(ip) = iface.ip() {
@@ -113,10 +146,10 @@ fn discover_gateway_candidates(self_mesh_ip: Ipv4Addr) -> Vec<Ipv4Addr> {
         }
     }
 
-    // Fallback (all OSes): derive .1 candidates from non-loopback private IPv4 interfaces
+    // Fallback (all OSes): derive .1 candidates from non-loopback, non-virtual private IPv4 interfaces
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
         for iface in ifaces {
-            if iface.is_loopback() {
+            if iface.is_loopback() || crate::ice::is_virtual_or_vpn_iface(&iface.name) {
                 continue;
             }
             if let IpAddr::V4(ip) = iface.ip() {
@@ -187,10 +220,20 @@ pub async fn map_pcp(
         .map_err(|e| format!("PCP send failed: {e}"))?;
 
     let mut buf = [0u8; 128];
-    let (n, _) = tokio::time::timeout(PER_PROTOCOL_TIMEOUT, sock.recv_from(&mut buf))
-        .await
-        .map_err(|_| "PCP request timed out".to_string())?
-        .map_err(|e| format!("PCP recv failed: {e}"))?;
+    let deadline = Instant::now() + PER_PROTOCOL_TIMEOUT;
+    let n = loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err("PCP request timed out".to_string());
+        }
+        let (n, src) = tokio::time::timeout(rem, sock.recv_from(&mut buf))
+            .await
+            .map_err(|_| "PCP request timed out".to_string())?
+            .map_err(|e| format!("PCP recv failed: {e}"))?;
+        if src.ip() == gateway.ip() && src.port() == gateway.port() {
+            break n;
+        }
+    };
 
     if n < PCP_REQUEST_LEN {
         return Err(format!("PCP response too short ({n} bytes)"));
@@ -205,10 +248,19 @@ pub async fn map_pcp(
     if buf[24..36] != nonce {
         return Err("PCP nonce mismatch".to_string());
     }
+    let assigned_internal_port = u16::from_be_bytes([buf[40], buf[41]]);
+    if assigned_internal_port != local_port {
+        return Err(format!(
+            "PCP internal port mismatch (expected {local_port}, got {assigned_internal_port})"
+        ));
+    }
     let assigned_lifetime = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let ext_port = u16::from_be_bytes([buf[42], buf[43]]);
     let ext_ip = decode_v4_mapped_v6(&buf[44..60])
         .ok_or_else(|| "PCP response missing assigned external IP".to_string())?;
+    if !is_globally_routable_ip(ext_ip) {
+        return Err(format!("PCP returned non-routable external IP: {ext_ip}"));
+    }
     if ext_port == 0 {
         return Err("PCP response assigned port 0".to_string());
     }
@@ -237,10 +289,20 @@ pub async fn map_nat_pmp(
         .map_err(|e| format!("NAT-PMP external addr send failed: {e}"))?;
 
     let mut buf = [0u8; 64];
-    let (n, _) = tokio::time::timeout(PER_PROTOCOL_TIMEOUT, sock.recv_from(&mut buf))
-        .await
-        .map_err(|_| "NAT-PMP external addr timed out".to_string())?
-        .map_err(|e| format!("NAT-PMP external addr recv failed: {e}"))?;
+    let deadline1 = Instant::now() + PER_PROTOCOL_TIMEOUT;
+    let n = loop {
+        let rem = deadline1.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err("NAT-PMP external addr timed out".to_string());
+        }
+        let (n, src) = tokio::time::timeout(rem, sock.recv_from(&mut buf))
+            .await
+            .map_err(|_| "NAT-PMP external addr timed out".to_string())?
+            .map_err(|e| format!("NAT-PMP external addr recv failed: {e}"))?;
+        if src.ip() == gateway.ip() && src.port() == gateway.port() {
+            break n;
+        }
+    };
 
     if n < 12 || buf[0] != NAT_PMP_VERSION || buf[1] != (NAT_PMP_OPCODE_EXT_ADDR | 0x80) {
         return Err("NAT-PMP invalid external address response".to_string());
@@ -250,8 +312,8 @@ pub async fn map_nat_pmp(
         return Err(format!("NAT-PMP external addr error code {result_code}"));
     }
     let ext_ip = Ipv4Addr::new(buf[8], buf[9], buf[10], buf[11]);
-    if ext_ip.is_unspecified() {
-        return Err("NAT-PMP returned unspecified external IP".to_string());
+    if !is_globally_routable_ip(IpAddr::V4(ext_ip)) {
+        return Err(format!("NAT-PMP returned non-routable external IP: {ext_ip}"));
     }
 
     // Step 2: UDP mapping request (12 bytes)
@@ -267,10 +329,20 @@ pub async fn map_nat_pmp(
         .await
         .map_err(|e| format!("NAT-PMP map send failed: {e}"))?;
 
-    let (n, _) = tokio::time::timeout(PER_PROTOCOL_TIMEOUT, sock.recv_from(&mut buf))
-        .await
-        .map_err(|_| "NAT-PMP map timed out".to_string())?
-        .map_err(|e| format!("NAT-PMP map recv failed: {e}"))?;
+    let deadline2 = Instant::now() + PER_PROTOCOL_TIMEOUT;
+    let n = loop {
+        let rem = deadline2.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err("NAT-PMP map timed out".to_string());
+        }
+        let (n, src) = tokio::time::timeout(rem, sock.recv_from(&mut buf))
+            .await
+            .map_err(|_| "NAT-PMP map timed out".to_string())?
+            .map_err(|e| format!("NAT-PMP map recv failed: {e}"))?;
+        if src.ip() == gateway.ip() && src.port() == gateway.port() {
+            break n;
+        }
+    };
 
     if n < 16 || buf[0] != NAT_PMP_VERSION || buf[1] != (NAT_PMP_OPCODE_MAP_UDP | 0x80) {
         return Err("NAT-PMP invalid map response".to_string());
@@ -278,6 +350,12 @@ pub async fn map_nat_pmp(
     let result_code = u16::from_be_bytes([buf[2], buf[3]]);
     if result_code != 0 {
         return Err(format!("NAT-PMP map error code {result_code}"));
+    }
+    let returned_int_port = u16::from_be_bytes([buf[8], buf[9]]);
+    if returned_int_port != local_port {
+        return Err(format!(
+            "NAT-PMP internal port mismatch (expected {local_port}, got {returned_int_port})"
+        ));
     }
     let ext_port = u16::from_be_bytes([buf[10], buf[11]]);
     let assigned_lifetime = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]);
@@ -472,17 +550,36 @@ fn extract_upnp_service(xml: &str) -> Option<(String, String)> {
     None
 }
 
+fn is_valid_control_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path
+            .bytes()
+            .any(|b| b == b'\r' || b == b'\n' || b == b'\0' || b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+}
+
 fn resolve_control_url(base_url: &str, control_url: &str) -> Option<(String, u16, String)> {
-    if control_url.starts_with("http://") {
-        return parse_http_url(control_url);
+    let trimmed = control_url.trim();
+    if trimmed
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == b'\0' || b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+    {
+        return None;
     }
-    let (host, port, base_path) = parse_http_url(base_url)?;
-    let path = if control_url.starts_with('/') {
-        control_url.to_string()
+    let (host, port, path) = if trimmed.starts_with("http://") {
+        parse_http_url(trimmed)?
     } else {
-        let dir = base_path.rfind('/').map(|i| &base_path[..=i]).unwrap_or("/");
-        format!("{dir}{control_url}")
+        let (host, port, base_path) = parse_http_url(base_url)?;
+        let path = if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            let dir = base_path.rfind('/').map(|i| &base_path[..=i]).unwrap_or("/");
+            format!("{dir}{trimmed}")
+        };
+        (host, port, path)
     };
+    if !is_valid_control_path(&path) {
+        return None;
+    }
     Some((host, port, path))
 }
 
@@ -494,6 +591,9 @@ async fn soap_call(
     action: &str,
     body_inner: &str,
 ) -> Result<String, String> {
+    if !is_valid_control_path(path) {
+        return Err(format!("Rejected invalid UPnP control path: {path}"));
+    }
     let envelope = format!(
         "<?xml version=\"1.0\"?>\
 <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
@@ -589,8 +689,8 @@ async fn map_upnp_at_location_checked(
     let ext_ip: IpAddr = ext_ip_str
         .parse()
         .map_err(|_| format!("UPnP returned invalid external IP: {ext_ip_str}"))?;
-    if ext_ip.is_unspecified() {
-        return Err("UPnP returned unspecified external IP".to_string());
+    if !is_globally_routable_ip(ext_ip) {
+        return Err(format!("UPnP returned non-routable external IP: {ext_ip}"));
     }
 
     Ok(PortMapping {
@@ -620,6 +720,15 @@ pub async fn map_upnp(
     local_port: u16,
     lifetime_secs: u32,
 ) -> Result<PortMapping, String> {
+    map_upnp_with_gateways(local_ip, local_port, lifetime_secs, &[]).await
+}
+
+async fn map_upnp_with_gateways(
+    local_ip: Ipv4Addr,
+    local_port: u16,
+    lifetime_secs: u32,
+    preferred_gateways: &[Ipv4Addr],
+) -> Result<PortMapping, String> {
     let sock = UdpSocket::bind("0.0.0.0:0")
         .await
         .map_err(|e| format!("UPnP SSDP socket bind failed: {e}"))?;
@@ -645,7 +754,7 @@ ST: {st}\r\n\r\n"
     let mut locations: Vec<(String, IpAddr)> = Vec::new();
     loop {
         let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
+        if rem.is_zero() || locations.len() >= MAX_SSDP_LOCATIONS {
             break;
         }
         match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
@@ -665,6 +774,13 @@ ST: {st}\r\n\r\n"
         return Err("No UPnP IGD gateway discovered via SSDP".to_string());
     }
 
+    if !preferred_gateways.is_empty() {
+        locations.sort_by_key(|(_, src_ip)| match src_ip {
+            IpAddr::V4(v4) if preferred_gateways.contains(v4) => 0u8,
+            _ => 1u8,
+        });
+    }
+
     let mut last_err = "UPnP port mapping failed".to_string();
     for (loc, src_ip) in locations {
         match map_upnp_at_location_checked(&loc, Some(src_ip), local_ip, local_port, lifetime_secs).await {
@@ -680,8 +796,14 @@ pub async fn discover_port_mapping(local_port: u16, self_mesh_ip: Ipv4Addr) -> O
     if local_port == 0 {
         return None;
     }
-    let local_ip = find_local_lan_ip(self_mesh_ip);
-    let gateways = discover_gateway_candidates(self_mesh_ip);
+    let (local_ip, gateways) = tokio::task::spawn_blocking(move || {
+        (
+            find_local_lan_ip(self_mesh_ip),
+            discover_gateway_candidates(self_mesh_ip),
+        )
+    })
+    .await
+    .ok()?;
 
     // 1. PCP (RFC 6887)
     if let Some(lan_ip) = local_ip {
@@ -703,7 +825,9 @@ pub async fn discover_port_mapping(local_port: u16, self_mesh_ip: Ipv4Addr) -> O
 
     // 3. UPnP IGD
     if let Some(lan_ip) = local_ip {
-        if let Ok(mapping) = map_upnp(lan_ip, local_port, DEFAULT_LIFETIME_SECS).await {
+        if let Ok(mapping) =
+            map_upnp_with_gateways(lan_ip, local_port, DEFAULT_LIFETIME_SECS, &gateways).await
+        {
             return Some(mapping);
         }
     }
@@ -845,5 +969,60 @@ mod tests {
             is_allowed_upnp_host("192.168.1.1", Some("192.168.1.1".parse().unwrap())),
             Some("192.168.1.1".parse().unwrap())
         );
+
+        // Relative controlURL CRLF / control-byte / whitespace injection rejected.
+        let base = "http://192.168.1.1:5000/root/desc.xml";
+        assert!(resolve_control_url(base, "/ctl/IPConn\r\nX-Injected: 1").is_none());
+        assert!(resolve_control_url(base, "rel\nHTTP/1.1").is_none());
+        assert!(resolve_control_url(base, "/ctl/IP Conn").is_none());
+        assert!(resolve_control_url(base, "/ctl/\0IPConn").is_none());
+        assert!(resolve_control_url(base, "/ctl/\x7fIPConn").is_none());
+        assert_eq!(
+            resolve_control_url(base, "ctl/IPConn"),
+            Some(("192.168.1.1".to_string(), 5000, "/root/ctl/IPConn".to_string()))
+        );
+        assert!(!is_valid_control_path("relative/no-slash"));
+        assert!(!is_valid_control_path("/ok\r\nHost: evil"));
+
+        // Non-routable external IPs rejected.
+        assert!(!is_globally_routable_ip("127.0.0.1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("192.168.1.1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("10.0.0.1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("100.64.0.1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("169.254.1.1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("224.0.0.1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("0.0.0.0".parse().unwrap()));
+        assert!(!is_globally_routable_ip("fe80::1".parse().unwrap()));
+        assert!(!is_globally_routable_ip("fd00::1".parse().unwrap()));
+        assert!(is_globally_routable_ip("198.51.100.42".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn soap_call_rejects_crlf_path_and_nat_pmp_rejects_mismatched_internal_port() {
+        assert!(soap_call("127.0.0.1", 80, "/ctl\r\nEvil: 1", "s", "a", "").await.is_err());
+
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let gw = server.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            let (_, src) = server.recv_from(&mut buf).await.unwrap();
+            let mut resp1 = [0u8; 12];
+            resp1[0] = NAT_PMP_VERSION;
+            resp1[1] = NAT_PMP_OPCODE_EXT_ADDR | 0x80;
+            resp1[8..12].copy_from_slice(&[203, 0, 113, 9]);
+            server.send_to(&resp1, src).await.unwrap();
+
+            let (_, src) = server.recv_from(&mut buf).await.unwrap();
+            let mut resp2 = [0u8; 16];
+            resp2[0] = NAT_PMP_VERSION;
+            resp2[1] = NAT_PMP_OPCODE_MAP_UDP | 0x80;
+            resp2[8..10].copy_from_slice(&9999u16.to_be_bytes()); // wrong internal port
+            resp2[10..12].copy_from_slice(&55000u16.to_be_bytes());
+            resp2[12..16].copy_from_slice(&7200u32.to_be_bytes());
+            server.send_to(&resp2, src).await.unwrap();
+        });
+
+        assert!(map_nat_pmp(gw, 41820, 3600).await.is_err());
+        srv.await.unwrap();
     }
 }

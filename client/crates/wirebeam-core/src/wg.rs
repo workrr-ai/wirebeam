@@ -1,5 +1,19 @@
 use crate::crypto::{decode_public_key, CryptoError, WirebeamKeypair};
+pub use boringtun::noise::rate_limiter::RateLimiter;
 use boringtun::noise::{Tunn, TunnResult};
+use std::net::IpAddr;
+use std::sync::Arc;
+
+/// Returns `true` when `wire_packet` matches the WireGuard handshake-initiation format
+/// (148 bytes, message type `1`, reserved bytes `[0, 0, 0]`).
+pub fn is_handshake_initiation(wire_packet: &[u8]) -> bool {
+    wire_packet.len() == 148 && wire_packet[0] == 1 && wire_packet[1..4] == [0, 0, 0]
+}
+
+/// Builds a shared `boringtun` cookie/handshake `RateLimiter` for the local WireGuard keypair.
+pub fn new_rate_limiter(local: &WirebeamKeypair, limit_per_sec: u64) -> Arc<RateLimiter> {
+    Arc::new(RateLimiter::new(&local.public_key(), limit_per_sec))
+}
 
 /// Thin per-peer WireGuard session wrapper around Cloudflare's `boringtun`.
 pub struct PeerTunnel {
@@ -9,6 +23,9 @@ pub struct PeerTunnel {
 }
 
 impl PeerTunnel {
+    /// Creates a peer tunnel using `boringtun`'s built-in auto-resetting per-peer `RateLimiter`.
+    /// Prefer `new_with_rate_limiter` when sharing one `RateLimiter` across many peers (remember
+    /// to call `limiter.reset_count()` once per second on the shared limiter).
     pub fn new(local: &WirebeamKeypair, peer_pub_b64: &str, index: u32) -> Result<Self, CryptoError> {
         let peer_pub = decode_public_key(peer_pub_b64)?;
         let tunn = Tunn::new(
@@ -18,6 +35,29 @@ impl PeerTunnel {
             Some(25),
             index,
             None,
+        );
+        Ok(Self {
+            tunn,
+            tx_bytes: 0,
+            rx_bytes: 0,
+        })
+    }
+
+    /// Creates a peer tunnel wired to a caller-managed shared `boringtun` `RateLimiter`.
+    pub fn new_with_rate_limiter(
+        local: &WirebeamKeypair,
+        peer_pub_b64: &str,
+        index: u32,
+        rate_limiter: Arc<RateLimiter>,
+    ) -> Result<Self, CryptoError> {
+        let peer_pub = decode_public_key(peer_pub_b64)?;
+        let tunn = Tunn::new(
+            local.static_secret(),
+            peer_pub,
+            None,
+            Some(25),
+            index,
+            Some(rate_limiter),
         );
         Ok(Self {
             tunn,
@@ -38,12 +78,23 @@ impl PeerTunnel {
         res
     }
 
-    pub fn decapsulate<'a>(&mut self, wire_packet: &[u8], dst: &'a mut [u8]) -> TunnResult<'a> {
-        let res = self.tunn.decapsulate(None, wire_packet, dst);
-        if let TunnResult::WriteToTunnelV4(data, _) | TunnResult::WriteToTunnelV6(data, _) = &res {
+    /// Decapsulates a WireGuard packet while passing the real source IP to `boringtun`'s rate limiter.
+    /// Only IPv4 payloads are counted in `rx_bytes` because IPv6 tunnel packets are dropped downstream.
+    pub fn decapsulate_from<'a>(
+        &mut self,
+        src_ip: Option<IpAddr>,
+        wire_packet: &[u8],
+        dst: &'a mut [u8],
+    ) -> TunnResult<'a> {
+        let res = self.tunn.decapsulate(src_ip, wire_packet, dst);
+        if let TunnResult::WriteToTunnelV4(data, _) = &res {
             self.rx_bytes += data.len() as u64;
         }
         res
+    }
+
+    pub fn decapsulate<'a>(&mut self, wire_packet: &[u8], dst: &'a mut [u8]) -> TunnResult<'a> {
+        self.decapsulate_from(None, wire_packet, dst)
     }
 
     pub fn update_timers<'a>(&mut self, dst: &'a mut [u8]) -> TunnResult<'a> {
@@ -105,5 +156,28 @@ mod tests {
         }
         assert!(a.tx_bytes > 0);
         assert!(b.rx_bytes == ip_pkt.len() as u64);
+        assert!(is_handshake_initiation(&init));
+        assert!(!is_handshake_initiation(&wire));
+    }
+
+    #[test]
+    fn shared_rate_limiter_and_decapsulate_from_work() {
+        let a_kp = WirebeamKeypair::generate();
+        let b_kp = WirebeamKeypair::generate();
+        let limiter = new_rate_limiter(&b_kp, 100);
+        let mut a = PeerTunnel::new(&a_kp, &b_kp.public_base64(), 1).unwrap();
+        let mut b = PeerTunnel::new_with_rate_limiter(&b_kp, &a_kp.public_base64(), 2, limiter).unwrap();
+
+        let mut buf1 = vec![0u8; 2048];
+        let mut buf2 = vec![0u8; 2048];
+        let init = match a.format_handshake_initiation(&mut buf1) {
+            TunnResult::WriteToNetwork(p) => p.to_vec(),
+            _ => panic!("expected handshake initiation"),
+        };
+        let src: IpAddr = "203.0.113.5".parse().unwrap();
+        assert!(matches!(
+            b.decapsulate_from(Some(src), &init, &mut buf2),
+            TunnResult::WriteToNetwork(_)
+        ));
     }
 }

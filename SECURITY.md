@@ -19,8 +19,8 @@ Wirebeam is designed so the control plane and relays **cannot decrypt your traff
 5. **Signed Auto-Updates (Ed25519)**  
    Release manifests carry per-target Ed25519 signatures pinned into `wirebeam`, `wirebeam-daemon`, and `Wirebeam.app`. Clients enforce HTTPS, SHA-256 checksums, fail-closed Ed25519 verification, and archive path-traversal validation before installing updates.
 
-6. **Instant Team Offboarding**  
-   Removing a team member immediately removes their registered nodes from the network's Durable Object and terminates active control-plane WebSocket sessions.
+6. **Instant Team Offboarding & Session/Token Controls**  
+   Removing a team member immediately removes their registered nodes from the network's Durable Object and terminates active control-plane WebSocket sessions (including viewer WS streams). Browser sessions use `HttpOnly; Secure; SameSite=Lax` cookies (`wb_session`) and short-lived 30s single-use WebSocket stream tickets, and signing keys rotate with zero downtime via `JWT_SECRET_PREVIOUS`.
 
 7. **Short-Lived TURN Credentials**  
    `TURN_API_TOKEN` stays strictly server-side inside the Cloudflare Worker. Clients only receive short-lived, scoped relay credentials on demand.
@@ -31,8 +31,8 @@ Wirebeam is designed so the control plane and relays **cannot decrypt your traff
 
 | Version | Supported |
 | :--- | :--- |
-| `0.2.x` (latest) | Yes |
-| `< 0.2.0` | Upgrade to latest release (`wirebeam update`) |
+| `0.3.x` (latest) | Yes |
+| `< 0.3.0` | Upgrade to latest release (`wirebeam update`) |
 
 ---
 
@@ -43,12 +43,13 @@ If you discover a security vulnerability in Wirebeam, please **do not** open a p
 Email us privately at **[security@wirebeam.io](mailto:security@wirebeam.io)** with:
 - A clear description of the vulnerability and potential impact.
 - Steps to reproduce or a minimal proof of concept.
-- Affected component (`client/`, `control-plane/`, `admin-plane/`, `packaging/`, or hosted service).
+- Affected component (`client/`, `control-plane/`, `packaging/`, or hosted service).
 
 ### Response SLAs
 - **Acknowledgement:** within 48 hours.
 - **Triage & severity assessment:** within 5 business days.
-- **Public disclosure:** coordinated via GitHub Security Advisories (GHSA) after a patch is shipped.
+- **Fix target:** Critical within 7 days, High within 30 days (best-effort; coordinated with reporter).
+- **Public disclosure:** coordinated via GitHub Security Advisories (GHSA) after a patch is shipped (90-day maximum coordinated disclosure window).
 
 ### Safe Harbor & Scope
 Good-faith security research against your own Wirebeam accounts, networks, and self-hosted instances is authorized under this policy.

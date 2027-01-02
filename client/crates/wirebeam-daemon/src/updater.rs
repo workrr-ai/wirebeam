@@ -7,6 +7,23 @@ use wirebeam_core::VERSION;
 
 pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(5 * 60);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const MAX_UPDATE_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024; // 200 MiB
+
+fn fixed_tool_path(candidates: &[&str]) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+    for c in candidates {
+        let p = Path::new(c);
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+    }
+    Err(format!("Required system tool not found at fixed path(s): {}", candidates.join(", ")).into())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_system_tool(rel_under_system32: &str) -> PathBuf {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    Path::new(&sys_root).join("System32").join(rel_under_system32)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ReleaseTarget {
@@ -171,19 +188,23 @@ pub fn current_target_triple() -> Option<&'static str> {
 fn sha256_file_hex(path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(target_os = "windows")]
     let out = {
+        let ps_exe = windows_system_tool("WindowsPowerShell\\v1.0\\powershell.exe");
         let escaped = path.to_string_lossy().replace('\'', "''");
-        let script = format!("(Get-FileHash -Path '{escaped}' -Algorithm SHA256).Hash.ToLower()");
-        StdCommand::new("powershell")
+        let script = format!("(Get-FileHash -LiteralPath '{escaped}' -Algorithm SHA256).Hash.ToLower()");
+        StdCommand::new(&ps_exe)
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output()?
     };
     #[cfg(target_os = "macos")]
-    let out = StdCommand::new("shasum")
-        .args(["-a", "256"])
-        .arg(path)
-        .output()?;
+    let out = {
+        let shasum = fixed_tool_path(&["/usr/bin/shasum"])?;
+        StdCommand::new(shasum).args(["-a", "256"]).arg(path).output()?
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let out = StdCommand::new("sha256sum").arg(path).output()?;
+    let out = {
+        let sha256sum = fixed_tool_path(&["/usr/bin/sha256sum", "/bin/sha256sum"])?;
+        StdCommand::new(sha256sum).arg(path).output()?
+    };
 
     if !out.status.success() {
         return Err("Failed to compute SHA-256 checksum.".into());
@@ -197,27 +218,37 @@ fn sha256_file_hex(path: &Path) -> Result<String, Box<dyn std::error::Error + Se
 }
 
 fn make_temp_dir() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
-    let nonce = {
-        use std::hash::{BuildHasher, Hasher};
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u32(std::process::id());
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos(),
-        );
-        h.finish()
-    };
-    let tmp_dir = std::env::temp_dir().join(format!("wb-autoupdate-{nonce:016x}"));
+    let nonce = wirebeam_core::crypto::random_hex_token(16);
+    let tmp_dir = std::env::temp_dir().join(format!("wb-autoupdate-{nonce}"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(&tmp_dir)?;
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
     {
-        std::fs::create_dir_all(&tmp_dir)?;
+        // Exclusive creation + restrictive DACL (fail closed on error).
+        std::fs::DirBuilder::new().create(&tmp_dir)?;
+        let icacls = windows_system_tool("icacls.exe");
+        let dir_str = tmp_dir.to_string_lossy().into_owned();
+        let status = StdCommand::new(&icacls)
+            .args([
+                &dir_str,
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)(F)",
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)(F)",
+            ])
+            .status();
+        if !matches!(status, Ok(s) if s.success()) {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err("Failed to apply restrictive ACL to temporary update directory.".into());
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        std::fs::DirBuilder::new().create(&tmp_dir)?;
     }
     Ok(tmp_dir)
 }
@@ -225,24 +256,17 @@ fn make_temp_dir() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> 
 #[cfg(unix)]
 fn atomic_replace_unix(src: &Path, dst: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let src_meta = std::fs::symlink_metadata(src)?;
+    if src_meta.file_type().is_symlink() || !src_meta.file_type().is_file() {
+        return Err("Refusing to install non-regular or symlink update binary.".into());
+    }
     let parent = dst.parent().ok_or("Destination binary has no parent directory")?;
     let file_name = dst
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("Invalid destination filename")?;
-    let nonce = {
-        use std::hash::{BuildHasher, Hasher};
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u32(std::process::id());
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos(),
-        );
-        h.finish()
-    };
-    let staged = parent.join(format!(".{file_name}.update.{nonce:016x}"));
+    let nonce = wirebeam_core::crypto::random_hex_token(16);
+    let staged = parent.join(format!(".{file_name}.update.{nonce}"));
     let mut src_file = std::fs::File::open(src)?;
     let mut dst_file = std::fs::OpenOptions::new()
         .create_new(true)
@@ -259,6 +283,7 @@ fn atomic_replace_unix(src: &Path, dst: &Path) -> Result<(), Box<dyn std::error:
         let _ = std::fs::remove_file(&staged);
         return Err(e.into());
     }
+    let _ = dst_file.sync_all();
     drop(dst_file);
     if let Err(e) = std::fs::rename(&staged, dst) {
         let _ = std::fs::remove_file(&staged);
@@ -268,9 +293,16 @@ fn atomic_replace_unix(src: &Path, dst: &Path) -> Result<(), Box<dyn std::error:
 }
 
 #[cfg(unix)]
+fn is_regular_non_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
 fn find_extracted_binary(tmp_dir: &Path, name: &str) -> Option<PathBuf> {
     let direct = tmp_dir.join(name);
-    if direct.is_file() {
+    if is_regular_non_symlink(&direct) {
         return Some(direct);
     }
     // macOS release tarball wraps binaries inside Wirebeam.app/Contents/MacOS/
@@ -279,15 +311,51 @@ fn find_extracted_binary(tmp_dir: &Path, name: &str) -> Option<PathBuf> {
         .join("Contents")
         .join("MacOS")
         .join(name);
-    if app_bin.is_file() {
+    if is_regular_non_symlink(&app_bin) {
         return Some(app_bin);
     }
     None
 }
 
+async fn download_to_file_capped(
+    client: &reqwest::Client,
+    url: &str,
+    dst: &Path,
+    max_bytes: u64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use std::io::Write;
+    let mut resp = client.get(url).send().await?.error_for_status()?;
+    if !is_allowed_releases_url(resp.url().as_str()) {
+        return Err("Release archive redirect targeted an insecure non-HTTPS URL.".into());
+    }
+    if let Some(cl) = resp.content_length() {
+        if cl > max_bytes {
+            return Err(format!("Release archive exceeds maximum size limit ({cl} bytes).").into());
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(dst)?;
+    let mut total = 0u64;
+    while let Some(chunk) = resp.chunk().await? {
+        total = total.saturating_add(chunk.len() as u64);
+        if total > max_bytes {
+            drop(file);
+            let _ = std::fs::remove_file(dst);
+            return Err(format!("Release archive exceeded maximum size limit ({max_bytes} bytes).").into());
+        }
+        file.write_all(&chunk)?;
+    }
+    file.flush()?;
+    Ok(())
+}
+
 async fn check_and_apply_update(
     control_url: &str,
-    engine_handle: &tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    manager: &crate::NetworkManager,
+    dns_states: &crate::DnsStates,
+    attest_hub: &crate::attest::AttestHub,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(target_key) = current_target_triple() else {
         return Ok(());
@@ -299,15 +367,18 @@ async fn check_and_apply_update(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
         .build()?;
-    let manifest: ReleaseManifest = client
+    let manifest_resp = client
         .get(format!("{base}/latest.json"))
         .header("Cache-Control", "no-cache")
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .error_for_status()?;
+    if !is_allowed_releases_url(manifest_resp.url().as_str()) {
+        return Err("Refusing release manifest redirected to non-HTTPS URL.".into());
+    }
+    let manifest: ReleaseManifest = manifest_resp.json().await?;
 
     if !is_newer_version(VERSION, &manifest.version) {
         return Ok(());
@@ -325,61 +396,63 @@ async fn check_and_apply_update(
     let exe_path = std::env::current_exe()?;
     let exe_dir = exe_path
         .parent()
-        .ok_or("Current daemon executable has no parent directory.")?;
+        .ok_or("Current daemon executable has no parent directory.")?
+        .to_path_buf();
 
     // Check write permissions before downloading a large archive.
     let probe_path = exe_dir.join(format!(".wirebeam-write-probe.{}", std::process::id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe_path)
-    {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe_path);
+    let writable = tokio::task::spawn_blocking(move || {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe_path)
+        {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&probe_path);
+                Ok(())
+            }
+            Err(e) => Err(e),
         }
-        Err(e) => {
-            eprintln!(
-                "Auto-update v{} available, but {} is not writable ({e}); run `sudo wirebeam update` to upgrade.",
-                manifest.version,
-                exe_dir.display()
-            );
-            return Ok(());
-        }
+    })
+    .await?;
+    if let Err(e) = writable {
+        eprintln!(
+            "Auto-update v{} available, but {} is not writable ({e}); run `sudo wirebeam update` to upgrade.",
+            manifest.version,
+            exe_dir.display()
+        );
+        return Ok(());
     }
 
     println!(
         "Auto-update: downloading Wirebeam v{} ({}) for {target_key}...",
         manifest.version, manifest.build
     );
-    let bytes = client
-        .get(&target.url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-
-    let tmp_dir = make_temp_dir()?;
+    let tmp_dir = tokio::task::spawn_blocking(make_temp_dir).await??;
     let archive_name = if cfg!(target_os = "windows") {
         "update.zip"
     } else {
         "update.tar.gz"
     };
     let archive_path = tmp_dir.join(archive_name);
-    if let Err(e) = std::fs::write(&archive_path, &bytes) {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(e.into());
+    if let Err(e) = download_to_file_capped(&client, &target.url, &archive_path, MAX_UPDATE_ARCHIVE_BYTES).await {
+        let rm_dir = tmp_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(rm_dir)).await;
+        return Err(e);
     }
 
-    let actual_hash = match sha256_file_hex(&archive_path) {
+    let hash_path = archive_path.clone();
+    let actual_hash = match tokio::task::spawn_blocking(move || sha256_file_hex(&hash_path)).await? {
         Ok(h) => h,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
+            let rm_dir = tmp_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(rm_dir)).await;
             return Err(e);
         }
     };
     if actual_hash != target.sha256.to_lowercase() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let rm_dir = tmp_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(rm_dir)).await;
         return Err(format!(
             "Auto-update checksum mismatch: expected {}, got {actual_hash}",
             target.sha256
@@ -389,68 +462,69 @@ async fn check_and_apply_update(
 
     #[cfg(unix)]
     {
-        let verbose_out = StdCommand::new("tar")
-            .args(["-tvzf"])
-            .arg(&archive_path)
-            .output()?;
-        if !verbose_out.status.success() {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err("Failed to inspect auto-update tar.gz archive entry types.".into());
-        }
-        for line in String::from_utf8_lossy(&verbose_out.stdout).lines() {
-            if !is_safe_tar_verbose_line(line) {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-                return Err(format!("Unsafe archive entry type rejected: {line}").into());
-            }
-        }
-        let list_out = StdCommand::new("tar")
-            .args(["-tzf"])
-            .arg(&archive_path)
-            .output()?;
-        if !list_out.status.success() {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err("Failed to inspect auto-update tar.gz archive entries.".into());
-        }
-        for line in String::from_utf8_lossy(&list_out.stdout).lines() {
-            if !is_safe_archive_entry(line) {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-                return Err(format!("Unsafe archive entry rejected: {line}").into());
-            }
-        }
-        let extract = StdCommand::new("tar")
-            .args(["-xzf"])
-            .arg(&archive_path)
-            .args(["-C"])
-            .arg(&tmp_dir)
-            .status()?;
-        if !extract.success() {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err("Failed to extract auto-update tar.gz archive.".into());
-        }
-        let Some(new_daemon) = find_extracted_binary(&tmp_dir, "wirebeam-daemon") else {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err("Auto-update archive is missing wirebeam-daemon binary.".into());
+        let install_res = {
+            let tmp_dir_c = tmp_dir.clone();
+            let archive_path_c = archive_path.clone();
+            let exe_path_c = exe_path.clone();
+            let exe_dir_c = exe_dir.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                let tar_bin = fixed_tool_path(&["/usr/bin/tar", "/bin/tar"])?;
+                let verbose_out = StdCommand::new(&tar_bin)
+                    .args(["-tvzf"])
+                    .arg(&archive_path_c)
+                    .output()?;
+                if !verbose_out.status.success() {
+                    return Err("Failed to inspect auto-update tar.gz archive entry types.".into());
+                }
+                for line in String::from_utf8_lossy(&verbose_out.stdout).lines() {
+                    if !is_safe_tar_verbose_line(line) {
+                        return Err(format!("Unsafe archive entry type rejected: {line}").into());
+                    }
+                }
+                let list_out = StdCommand::new(&tar_bin)
+                    .args(["-tzf"])
+                    .arg(&archive_path_c)
+                    .output()?;
+                if !list_out.status.success() {
+                    return Err("Failed to inspect auto-update tar.gz archive entries.".into());
+                }
+                for line in String::from_utf8_lossy(&list_out.stdout).lines() {
+                    if !is_safe_archive_entry(line) {
+                        return Err(format!("Unsafe archive entry rejected: {line}").into());
+                    }
+                }
+                let extract = StdCommand::new(&tar_bin)
+                    .args(["-xzf"])
+                    .arg(&archive_path_c)
+                    .args(["-C"])
+                    .arg(&tmp_dir_c)
+                    .status()?;
+                if !extract.success() {
+                    return Err("Failed to extract auto-update tar.gz archive.".into());
+                }
+                let Some(new_daemon) = find_extracted_binary(&tmp_dir_c, "wirebeam-daemon") else {
+                    return Err("Auto-update archive is missing wirebeam-daemon binary.".into());
+                };
+                atomic_replace_unix(&new_daemon, &exe_path_c)?;
+                if let Some(new_cli) = find_extracted_binary(&tmp_dir_c, "wirebeam") {
+                    let cli_dst = exe_dir_c.join("wirebeam");
+                    if let Err(e) = atomic_replace_unix(&new_cli, &cli_dst) {
+                        eprintln!("Auto-update: could not replace {} ({e}).", cli_dst.display());
+                    }
+                }
+                Ok(())
+            })
+            .await?
         };
-        if let Err(e) = atomic_replace_unix(&new_daemon, &exe_path) {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err(e);
-        }
-        if let Some(new_cli) = find_extracted_binary(&tmp_dir, "wirebeam") {
-            let cli_dst = exe_dir.join("wirebeam");
-            if let Err(e) = atomic_replace_unix(&new_cli, &cli_dst) {
-                eprintln!("Auto-update: could not replace {} ({e}).", cli_dst.display());
-            }
-        }
-        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let rm_dir = tmp_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(rm_dir)).await;
+        install_res?;
 
         println!(
-            "Auto-update: installed Wirebeam v{}; cleaning up engine & re-execing daemon...",
+            "Auto-update: installed Wirebeam v{}; cleaning up engines & re-execing daemon...",
             manifest.version
         );
-        if let Some(h) = engine_handle.lock().await.take() {
-            h.abort();
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        crate::stop_all_slots(manager, dns_states, attest_hub).await;
         use std::os::unix::process::CommandExt;
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         let err = StdCommand::new(&exe_path).args(&args).exec();
@@ -459,52 +533,62 @@ async fn check_and_apply_update(
 
     #[cfg(target_os = "windows")]
     {
-        let src_escaped = archive_path.to_string_lossy().replace('\'', "''");
-        let dst_escaped = tmp_dir.to_string_lossy().replace('\'', "''");
-        let ps = format!(
-            "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('{src_escaped}'); try {{ foreach ($e in $z.Entries) {{ $n = $e.FullName; if ($n -match '(^|[\\\\/])\\.\\.([\\\\/]|$)' -or $n.StartsWith('/') -or $n.StartsWith('\\') -or $n -match '^[A-Za-z]:') {{ throw \"Unsafe archive entry: $n\" }} }} }} finally {{ $z.Dispose() }}; Expand-Archive -Path '{src_escaped}' -DestinationPath '{dst_escaped}' -Force"
-        );
-        let extract = StdCommand::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-            .status()?;
-        if !extract.success() {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err("Failed to extract auto-update zip archive.".into());
-        }
-        let new_daemon = tmp_dir.join("wirebeam-daemon.exe");
-        if !new_daemon.is_file() {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err("Auto-update archive is missing wirebeam-daemon.exe.".into());
-        }
-        let old_daemon = exe_dir.join("wirebeam-daemon.exe.old");
-        let _ = std::fs::remove_file(&old_daemon);
-        std::fs::rename(&exe_path, &old_daemon)?;
-        if let Err(e) = std::fs::copy(&new_daemon, &exe_path) {
-            let _ = std::fs::rename(&old_daemon, &exe_path);
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err(e.into());
-        }
-        let new_cli = tmp_dir.join("wirebeam.exe");
-        if new_cli.is_file() {
-            let cli_dst = exe_dir.join("wirebeam.exe");
-            let old_cli = exe_dir.join("wirebeam.exe.old");
-            let _ = std::fs::remove_file(&old_cli);
-            if cli_dst.exists() {
-                let _ = std::fs::rename(&cli_dst, &old_cli);
-            }
-            if let Err(e) = std::fs::copy(&new_cli, &cli_dst) {
-                eprintln!("Auto-update: could not replace {} ({e}).", cli_dst.display());
-            }
-        }
-        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let install_res = {
+            let tmp_dir_c = tmp_dir.clone();
+            let archive_path_c = archive_path.clone();
+            let exe_path_c = exe_path.clone();
+            let exe_dir_c = exe_dir.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                let ps_exe = windows_system_tool("WindowsPowerShell\\v1.0\\powershell.exe");
+                let src_escaped = archive_path_c.to_string_lossy().replace('\'', "''");
+                let dst_escaped = tmp_dir_c.to_string_lossy().replace('\'', "''");
+                let ps = format!(
+                    "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('{src_escaped}'); try {{ foreach ($e in $z.Entries) {{ $n = $e.FullName; if ($n -match '(^|[\\\\/])\\.\\.([\\\\/]|$)' -or $n.StartsWith('/') -or $n.StartsWith('\\') -or $n -match '^[A-Za-z]:') {{ throw \"Unsafe archive entry: $n\" }} }} }} finally {{ $z.Dispose() }}; Expand-Archive -LiteralPath '{src_escaped}' -DestinationPath '{dst_escaped}' -Force"
+                );
+                let extract = StdCommand::new(&ps_exe)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                    .status()?;
+                if !extract.success() {
+                    return Err("Failed to extract auto-update zip archive.".into());
+                }
+                let new_daemon = tmp_dir_c.join("wirebeam-daemon.exe");
+                let d_meta = std::fs::symlink_metadata(&new_daemon)?;
+                if d_meta.file_type().is_symlink() || !d_meta.file_type().is_file() {
+                    return Err("Auto-update archive is missing regular wirebeam-daemon.exe binary.".into());
+                }
+                let old_daemon = exe_dir_c.join("wirebeam-daemon.exe.old");
+                let _ = std::fs::remove_file(&old_daemon);
+                std::fs::rename(&exe_path_c, &old_daemon)?;
+                if let Err(e) = std::fs::copy(&new_daemon, &exe_path_c) {
+                    let _ = std::fs::rename(&old_daemon, &exe_path_c);
+                    return Err(e.into());
+                }
+                let new_cli = tmp_dir_c.join("wirebeam.exe");
+                if let Ok(c_meta) = std::fs::symlink_metadata(&new_cli) {
+                    if !c_meta.file_type().is_symlink() && c_meta.file_type().is_file() {
+                        let cli_dst = exe_dir_c.join("wirebeam.exe");
+                        let old_cli = exe_dir_c.join("wirebeam.exe.old");
+                        let _ = std::fs::remove_file(&old_cli);
+                        if cli_dst.exists() {
+                            let _ = std::fs::rename(&cli_dst, &old_cli);
+                        }
+                        if let Err(e) = std::fs::copy(&new_cli, &cli_dst) {
+                            eprintln!("Auto-update: could not replace {} ({e}).", cli_dst.display());
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await?
+        };
+        let rm_dir = tmp_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(rm_dir)).await;
+        install_res?;
         println!(
-            "Auto-update: installed Wirebeam v{}; cleaning up engine & restarting daemon...",
+            "Auto-update: installed Wirebeam v{}; cleaning up engines & restarting daemon...",
             manifest.version
         );
-        if let Some(h) = engine_handle.lock().await.take() {
-            h.abort();
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        crate::stop_all_slots(manager, dns_states, attest_hub).await;
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         let _ = StdCommand::new(&exe_path).args(&args).spawn();
         std::process::exit(0);
@@ -521,11 +605,13 @@ async fn check_and_apply_update(
 /// (initial delay 5 min, interval 6 hours — always within 24 hours).
 pub async fn run_auto_updater(
     control_url: String,
-    engine_handle: std::sync::Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    manager: crate::NetworkManager,
+    dns_states: crate::DnsStates,
+    attest_hub: crate::attest::AttestHub,
 ) {
     tokio::time::sleep(INITIAL_CHECK_DELAY).await;
     loop {
-        if let Err(e) = check_and_apply_update(&control_url, &engine_handle).await {
+        if let Err(e) = check_and_apply_update(&control_url, &manager, &dns_states, &attest_hub).await {
             eprintln!("Auto-update check failed: {e}");
         }
         tokio::time::sleep(CHECK_INTERVAL).await;
@@ -534,9 +620,8 @@ pub async fn run_auto_updater(
 
 /// CL-04: Resolves the authoritative Ed25519 release public key.
 /// Compile-time `option_env!("WIREBEAM_RELEASE_PUBKEY")` takes precedence over runtime env
-/// unless `allow_custom_pubkey` (`WIREBEAM_ALLOW_CUSTOM_PUBKEY=1`) is explicitly enabled.
-/// Fails closed if no key is configured unless `allow_unsigned` (debug build or
-/// `WIREBEAM_ALLOW_UNSIGNED_UPDATES=1`) is true.
+/// unless `allow_custom_pubkey` is explicitly enabled (debug builds only).
+/// Fails closed if no key is configured unless `allow_unsigned` (debug builds only) is true.
 fn resolve_release_pubkey(
     compiled: Option<&str>,
     env_override: Option<&str>,
@@ -557,33 +642,18 @@ fn resolve_release_pubkey(
         Some(key) => Ok(Some(key)),
         None if allow_unsigned => Ok(None),
         None => Err(
-            "Release Ed25519 public key is not configured; refusing unverified update (set WIREBEAM_ALLOW_UNSIGNED_UPDATES=1 to override in local dev)."
+            "Release Ed25519 public key is not configured; refusing unverified update."
                 .to_string(),
         ),
     }
 }
 
-fn verify_release_signature(
+fn verify_release_signature_with_pubkey(
     manifest: &ReleaseManifest,
     target_key: &str,
     target: &ReleaseTarget,
+    release_pubkey: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let env_pubkey = std::env::var("WIREBEAM_RELEASE_PUBKEY").ok();
-    let allow_custom = matches!(
-        std::env::var("WIREBEAM_ALLOW_CUSTOM_PUBKEY").as_deref(),
-        Ok("1" | "true" | "TRUE")
-    );
-    let allow_unsigned = cfg!(debug_assertions)
-        || matches!(
-            std::env::var("WIREBEAM_ALLOW_UNSIGNED_UPDATES").as_deref(),
-            Ok("1" | "true" | "TRUE")
-        );
-    let release_pubkey = resolve_release_pubkey(
-        option_env!("WIREBEAM_RELEASE_PUBKEY"),
-        env_pubkey.as_deref(),
-        allow_custom,
-        allow_unsigned,
-    )?;
     if let Some(pubkey_b64) = release_pubkey {
         let sig_b64 = target
             .sig
@@ -595,13 +665,42 @@ fn verify_release_signature(
             manifest.version, manifest.build, target_key, target.sha256
         );
         wirebeam_core::crypto::verify_ed25519_signature(
-            &pubkey_b64,
+            pubkey_b64,
             signed_msg.as_bytes(),
             sig_b64,
         )
         .map_err(|_| "Release manifest Ed25519 signature verification failed.")?;
     }
     Ok(())
+}
+
+fn verify_release_signature(
+    manifest: &ReleaseManifest,
+    target_key: &str,
+    target: &ReleaseTarget,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Release builds never honor runtime override flags (WIREBEAM_ALLOW_UNSIGNED_UPDATES /
+    // WIREBEAM_ALLOW_CUSTOM_PUBKEY / WIREBEAM_RELEASE_PUBKEY).
+    #[cfg(debug_assertions)]
+    let (env_pubkey, allow_custom, allow_unsigned) = (
+        std::env::var("WIREBEAM_RELEASE_PUBKEY").ok(),
+        matches!(
+            std::env::var("WIREBEAM_ALLOW_CUSTOM_PUBKEY").as_deref(),
+            Ok("1" | "true" | "TRUE")
+        ),
+        true,
+    );
+    #[cfg(not(debug_assertions))]
+    let (env_pubkey, allow_custom, allow_unsigned): (Option<String>, bool, bool) =
+        (None, false, false);
+
+    let release_pubkey = resolve_release_pubkey(
+        option_env!("WIREBEAM_RELEASE_PUBKEY"),
+        env_pubkey.as_deref(),
+        allow_custom,
+        allow_unsigned,
+    )?;
+    verify_release_signature_with_pubkey(manifest, target_key, target, release_pubkey.as_deref())
 }
 
 #[cfg(test)]
@@ -694,5 +793,90 @@ mod tests {
             resolve_release_pubkey(Some("  "), Some("env"), false, false).unwrap(),
             Some("env".to_string())
         );
+    }
+
+    #[test]
+    fn verifies_ed25519_manifest_signature_and_rejects_tampering_or_missing() {
+        const PUB_B64: &str = "6lwf4l5cO2a6irO7mPCvIndGB27mZOnhhIbudRe/1+8=";
+        const SIG_B64: &str =
+            "A1ZhVo2JB9pBlrrDmtb3uDJpKyiNz2vEPtYz+7azzFDqx0Of5NCkdrYarT6DQp9/jDWGp+5v3AIt1jaAakTCDA==";
+        let good_sha = "a".repeat(64);
+        let manifest = ReleaseManifest {
+            version: "0.3.1".into(),
+            build: "b1".into(),
+            published_at: None,
+            force_after_hours: None,
+            sig: None,
+            targets: HashMap::new(),
+        };
+        let target_ok = ReleaseTarget {
+            url: "https://wirebeam.io/releases/a.tar.gz".into(),
+            sha256: good_sha.clone(),
+            sig: Some(SIG_B64.into()),
+        };
+        assert!(verify_release_signature_with_pubkey(
+            &manifest,
+            "aarch64-apple-darwin",
+            &target_ok,
+            Some(PUB_B64)
+        )
+        .is_ok());
+
+        // Tampered sha256 fails
+        let target_bad_sha = ReleaseTarget {
+            url: "https://wirebeam.io/releases/a.tar.gz".into(),
+            sha256: "b".repeat(64),
+            sig: Some(SIG_B64.into()),
+        };
+        assert!(verify_release_signature_with_pubkey(
+            &manifest,
+            "aarch64-apple-darwin",
+            &target_bad_sha,
+            Some(PUB_B64)
+        )
+        .is_err());
+
+        // Missing signature fails
+        let target_no_sig = ReleaseTarget {
+            url: "https://wirebeam.io/releases/a.tar.gz".into(),
+            sha256: good_sha,
+            sig: None,
+        };
+        assert!(verify_release_signature_with_pubkey(
+            &manifest,
+            "aarch64-apple-darwin",
+            &target_no_sig,
+            Some(PUB_B64)
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sha256_temp_dir_symlink_and_atomic_replace_unix() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = make_temp_dir().unwrap();
+        assert_eq!(std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o700);
+
+        let src = tmp.join("wirebeam-daemon");
+        std::fs::write(&src, b"new-binary-content").unwrap();
+        let actual_hex = sha256_file_hex(&src).unwrap();
+        assert_eq!(actual_hex.len(), 64);
+        assert_ne!(actual_hex, "0".repeat(64));
+
+        // find_extracted_binary finds regular files and rejects symlinks
+        assert_eq!(find_extracted_binary(&tmp, "wirebeam-daemon"), Some(src.clone()));
+        let sym = tmp.join("wirebeam");
+        symlink(&src, &sym).unwrap();
+        assert_eq!(find_extracted_binary(&tmp, "wirebeam"), None);
+
+        // atomic_replace_unix replaces destination atomically with 0o755
+        let dst = tmp.join("installed-daemon");
+        std::fs::write(&dst, b"old-binary").unwrap();
+        atomic_replace_unix(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new-binary-content");
+        assert_eq!(std::fs::metadata(&dst).unwrap().permissions().mode() & 0o777, 0o755);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -136,7 +136,7 @@ Wirebeam AI ships with **65 curated models** (50 chat, 9 embeddings, 6 audio STT
 
 ### Short Aliases (`wb/*`)
 
-You can pass either a full model ID or any of these **18 short aliases**:
+You can pass either a full model ID or any of these **18 short aliases** *(across 17 rows; `wb/reason` and `wb/extract` share `@cf/openai/gpt-oss-120b`)*:
 
 | Alias | Model ID | Kind | Input / 1M | Output / 1M |
 | :--- | :--- | :--- | :--- | :--- |

@@ -37,6 +37,8 @@ Deliver real-time network lifecycle and security alerts via **free email** (Clou
 | `tunnel.public_enabled` | Public tunnel enabled | Enabled |
 | `tunnel.dns_drift` | Tunnel DNS drift detected | Enabled |
 
+Defaults match `DEFAULT_ALERT_EVENTS` in `control-plane/src/alerts.ts`: `device.pending`, `member.joined`, `tunnel.public_enabled`, and `tunnel.dns_drift`.
+
 Click **Send Test Alert** to verify email and webhook delivery immediately.
 
 ### Webhook SSRF Guardrails

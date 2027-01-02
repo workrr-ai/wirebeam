@@ -1,7 +1,7 @@
 import { jumpToDocSection, renderDocsHub } from "./docs-content.js";
 
 const state = {
-  token: localStorage.getItem("wb_token") || "",
+  authenticated: false,
   user: null,
   timezone: localStorage.getItem("wb_timezone") || "local",
   onboardingCompleted: false,
@@ -11,8 +11,10 @@ const state = {
   features: { billing: true, ai_rules: false, unlimited_devices: false },
   networks: [],
   activeNetworkId: localStorage.getItem("wb_network_id") || "",
+  activeTab: "devices",
   draftRules: [],
   nodes: [],
+  selectedNodeIds: new Set(),
   deviceFilter: "all",
   deviceSearch: "",
   showAddDevice: false,
@@ -27,6 +29,22 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 
 function esc(str) {
   return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function safeHttpUrl(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === "https:") return parsed.toString();
+    if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return parsed.toString();
+    }
+    return "";
+  } catch {
+    return "";
+  }
 }
 
 function getBrowserTimeZone() {
@@ -134,6 +152,7 @@ function applyRelayMeter(usedBytes, quotaBytes, pctInput) {
   const pct = typeof pctInput === "number" ? pctInput : Math.min(100, Math.round((used / quota) * 1000) / 10);
   const sev = meterSeverityClass(pct);
 
+  // Optional sidebar meter elements injected by the hosted Pro plugin (/pro/client.js) into #pro-sidebar-meter-slot.
   const sVal = $("#sidebar-meter-val");
   const sPct = $("#sidebar-meter-pct");
   const sBar = $("#sidebar-meter-bar");
@@ -169,9 +188,8 @@ function showToast(msg) {
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
   if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, { ...opts, headers });
+  const res = await fetch(path, { credentials: "same-origin", ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
@@ -187,14 +205,8 @@ const IS_HOSTED_WIREBEAM = IS_APP_HOST || IS_MARKETING_HOST;
 
 function initHostedWorkrrAgent() {
   if (!IS_HOSTED_WIREBEAM) return;
+  // Reveal direct-link Ask Ava triggers without injecting unpinned third-party JS (no CORS/SRI on embed.js).
   document.querySelectorAll("[data-hosted-ava]").forEach((el) => el.classList.remove("hidden"));
-  if (!document.querySelector('script[data-site="wirebeam"][src*="agents.workrr.ai/embed.js"]')) {
-    const script = document.createElement("script");
-    script.src = "https://agents.workrr.ai/embed.js";
-    script.dataset.site = "wirebeam";
-    script.async = true;
-    document.head.appendChild(script);
-  }
 }
 
 function showLanding() {
@@ -250,17 +262,16 @@ function parseSafeNextUrl(raw) {
 }
 
 async function bootstrap() {
+  try { localStorage.removeItem("wb_token"); } catch {}
+
   const hashParams = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
   const params = new URLSearchParams(location.search);
 
   if (IS_MARKETING_HOST) {
-    if (hashParams.has("token")) {
-      location.replace(`https://app.wirebeam.io/${location.hash}`);
-      return;
-    }
-    if (params.has("token")) {
-      location.replace(`https://app.wirebeam.io/#token=${encodeURIComponent(params.get("token"))}`);
-      return;
+    if (hashParams.has("token") || params.has("token")) {
+      params.delete("token");
+      const qs = params.toString();
+      history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : ""));
     }
     showLanding();
     return;
@@ -271,13 +282,16 @@ async function bootstrap() {
     try { sessionStorage.setItem("wb_next", nextParam); } catch {}
   }
 
-  const hashToken = hashParams.get("token");
-  const urlToken = hashToken || params.get("token");
-  if (urlToken) {
-    state.token = urlToken;
-    localStorage.setItem("wb_token", urlToken);
-    history.replaceState(null, "", location.pathname + (hashToken ? location.search : ""));
+  // Strip any legacy token query/hash parameters without accepting them; auth uses HttpOnly wb_session cookies.
+  let shouldReplaceUrl = false;
+  if (params.has("token")) {
+    params.delete("token");
+    shouldReplaceUrl = true;
   }
+  if (hashParams.has("token")) {
+    shouldReplaceUrl = true;
+  }
+
   const view = params.get("view");
   const docSection = params.get("doc");
   const billingState = params.get("billing");
@@ -289,22 +303,17 @@ async function bootstrap() {
   if (billingState || aiTopupState) {
     params.delete("billing");
     params.delete("ai_topup");
-    const qs = params.toString();
-    history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : ""));
+    shouldReplaceUrl = true;
   }
-
-  if (!state.token) {
-    showLanding();
-    let savedNext = null;
-    try { savedNext = parseSafeNextUrl(sessionStorage.getItem("wb_next")); } catch {}
-    if (savedNext && $("#auth-modal") && !$("#auth-modal").open) {
-      $("#auth-modal").showModal();
-    }
-    return;
+  if (shouldReplaceUrl) {
+    const qs = params.toString();
+    const keepHash = !hashParams.has("token") ? location.hash : "";
+    history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + keepHash);
   }
 
   try {
     const me = await api("/v1/me");
+    state.authenticated = true;
     let pendingNext = null;
     try { pendingNext = parseSafeNextUrl(sessionStorage.getItem("wb_next")); } catch {}
     pendingNext = pendingNext || parseSafeNextUrl(params.get("next"));
@@ -372,9 +381,14 @@ async function bootstrap() {
       openOnboardingWizard(1);
     }
   } catch {
-    state.token = "";
-    localStorage.removeItem("wb_token");
+    state.authenticated = false;
+    try { localStorage.removeItem("wb_token"); } catch {}
     showLanding();
+    let savedNext = null;
+    try { savedNext = parseSafeNextUrl(sessionStorage.getItem("wb_next")); } catch {}
+    if (savedNext && $("#auth-modal") && !$("#auth-modal").open) {
+      $("#auth-modal").showModal();
+    }
   }
 }
 
@@ -537,6 +551,7 @@ function selectNetwork(networkId) {
 }
 
 function switchTab(tab) {
+  state.activeTab = tab;
   $$(".nav-item[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $("#topbar-support-btn")?.classList.toggle("active", tab === "docs");
   $$(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
@@ -620,7 +635,7 @@ function disconnectNetworkStream() {
 
 async function connectNetworkStream(networkId) {
   disconnectNetworkStream();
-  if (!state.token || !networkId) return;
+  if (!state.authenticated || !networkId) return;
   let ticket = "";
   try {
     const res = await api(`/v1/networks/${encodeURIComponent(networkId)}/stream-ticket`, { method: "POST" });
@@ -644,7 +659,7 @@ async function connectNetworkStream(networkId) {
   ws.addEventListener("close", () => {
     if (state.ws !== ws) return;
     state.ws = null;
-    if (state.token && state.activeNetworkId === networkId) {
+    if (state.authenticated && state.activeNetworkId === networkId) {
       state.wsTimer = setTimeout(() => connectNetworkStream(networkId), 2000);
     }
   });
@@ -677,23 +692,75 @@ function renderDevices(nodes) {
   }
 
   const q = state.deviceSearch.trim().toLowerCase();
+  const soonCutoff = Date.now() + 14 * 86_400_000;
   const filtered = nodes.filter((n) => {
     if (state.deviceFilter === "online" && !n.online) return false;
     if (state.deviceFilter === "offline" && n.online) return false;
     if (state.deviceFilter === "pending" && n.approved) return false;
+    if (state.deviceFilter === "quarantined" && !n.quarantined) return false;
+    if (state.deviceFilter === "expiring") {
+      if (n.key_expires_at === null || n.key_expires_at === undefined) return false;
+      if (n.key_expires_at > soonCutoff && !n.key_expired) return false;
+    }
     if (!q) return true;
     const hay = `${n.name} ${n.ipv4_cidr} ${n.os || ""} ${n.client_version || ""} ${(n.tags || []).join(" ")}`.toLowerCase();
     return hay.includes(q);
   });
 
+  // Drop stale selections for removed nodes
+  const validIds = new Set(nodes.map((n) => n.id));
+  for (const id of [...state.selectedNodeIds]) {
+    if (!validIds.has(id)) state.selectedNodeIds.delete(id);
+  }
+
+  // Fleet version distribution strip
+  const vStrip = $("#fleet-version-strip");
+  if (vStrip) {
+    const counts = new Map();
+    for (const n of nodes) {
+      const v = n.client_version ? `v${n.client_version}` : "unknown";
+      counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    if (nodes.length > 0 && counts.size > 0) {
+      const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+      vStrip.innerHTML =
+        `<span class="caption" style="margin-right:4px;">Client versions:</span>` +
+        sorted
+          .map(
+            ([ver, cnt]) =>
+              `<button type="button" class="version-pill" data-version-filter="${esc(ver === "unknown" ? "" : ver.replace(/^v/, ""))}">${esc(ver)}: <strong>${cnt}</strong></button>`,
+          )
+          .join("");
+      vStrip.classList.remove("hidden");
+    } else {
+      vStrip.classList.add("hidden");
+      vStrip.innerHTML = "";
+    }
+  }
+
+  // Update bulk action bar and select-all checkbox
+  const bulkBar = $("#devices-bulk-bar");
+  const bulkCount = $("#bulk-selected-count");
+  if (bulkBar && bulkCount) {
+    const selCount = state.selectedNodeIds.size;
+    bulkBar.classList.toggle("hidden", selCount === 0);
+    bulkCount.textContent = `${selCount} selected`;
+  }
+  const selectAllEl = $("#devices-select-all");
+  if (selectAllEl) {
+    const allFilteredSelected = filtered.length > 0 && filtered.every((n) => state.selectedNodeIds.has(n.id));
+    selectAllEl.checked = allFilteredSelected;
+    selectAllEl.indeterminate = !allFilteredSelected && filtered.some((n) => state.selectedNodeIds.has(n.id));
+  }
+
   const tb = $("#devices-tbody");
   if (!tb) return;
   if (!nodes.length) {
-    tb.innerHTML = `<tr><td colspan="7" class="muted">No devices yet. Follow the two steps above to add your first one.</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="8" class="muted">No devices yet. Follow the two steps above to add your first one.</td></tr>`;
     return;
   }
   if (!filtered.length) {
-    tb.innerHTML = `<tr><td colspan="7" class="muted">No devices match your current search or filter.</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="8" class="muted">No devices match your current search or filter.</td></tr>`;
     return;
   }
   tb.innerHTML = filtered
@@ -709,17 +776,20 @@ function renderDevices(nodes) {
           ? "Key: never expires"
           : `Key: ${daysLeft}d left`;
       const keyBadgeClass = n.key_expired ? "badge danger" : neverExpires ? "badge" : "caption";
+      const checked = state.selectedNodeIds.has(n.id);
+      const quarantineBadge = n.quarantined ? ` <span class="badge danger" title="Isolated to admin tag peers only">Quarantined</span>` : "";
       const canMove = state.networks.some((other) => other.id !== net.id && other.role !== "member") && net.role !== "member";
       const moveItem = canMove
         ? `<button type="button" class="row-menu-item" role="menuitem" data-move-node="${esc(n.id)}" data-current-name="${esc(n.name)}">Move to network…</button>`
         : "";
       return `
-      <tr>
+      <tr class="${checked ? "row-selected" : ""}">
+        <td class="col-check"><input type="checkbox" class="device-select-cb" data-select-node="${esc(n.id)}" aria-label="Select ${esc(n.name)}" ${checked ? "checked" : ""} /></td>
         <td>
           <div class="device-cell">
             <span class="${n.online ? "dot-live" : "dot-off"}" style="margin-top:7px;"></span>
             <div class="device-cell-body">
-              <strong class="device-name">${esc(n.name)}</strong>
+              <strong class="device-name">${esc(n.name)}</strong>${quarantineBadge}
               <div><button type="button" class="copy-link device-fqdn" data-copy-text="${esc(fqdn)}" data-copy-label="DNS copied">${esc(fqdn)}</button></div>
               <div class="device-meta-row">
                 <span class="caption">${esc(metaParts.join(" · "))}</span>
@@ -769,21 +839,22 @@ async function loadDevices() {
 function renderBreakdown(elId, rows, total) {
   const el = $(elId);
   if (!el) return;
-  if (!rows || !rows.length || rows.every((r) => r.count === 0)) {
+  if (!rows || !rows.length || rows.every((r) => Number(r.count) === 0)) {
     el.innerHTML = `<div class="muted">No data yet.</div>`;
     return;
   }
-  const denom = Math.max(1, total || rows.reduce((acc, r) => acc + r.count, 0));
+  const denom = Math.max(1, Number(total) || rows.reduce((acc, r) => acc + (Number(r.count) || 0), 0));
   el.innerHTML = rows
     .map((r) => {
-      const pct = Math.round((r.count / denom) * 100);
+      const count = Number(r.count) || 0;
+      const pct = Math.round((count / denom) * 100);
       return `
         <div class="breakdown-row">
           <div class="breakdown-row-head">
             <strong>${esc(r.label)}</strong>
-            <span>${r.count} (${pct}%)</span>
+            <span>${esc(r.count)} (${esc(pct)}%)</span>
           </div>
-          <div class="breakdown-bar"><div style="width:${r.count > 0 ? Math.max(4, pct) : 0}%"></div></div>
+          <div class="breakdown-bar"><div style="width:${count > 0 ? Math.max(4, Math.min(100, pct)) : 0}%"></div></div>
         </div>`;
     })
     .join("");
@@ -967,14 +1038,14 @@ $$("[data-open-auth]").forEach((btn) =>
   }),
 );
 $("#close-auth-modal").addEventListener("click", () => {
-  if (IS_APP_HOST && !state.token) {
+  if (IS_APP_HOST && !state.authenticated) {
     location.href = "https://wirebeam.io";
     return;
   }
   $("#auth-modal").close();
 });
 $("#auth-modal").addEventListener("cancel", (e) => {
-  if (IS_APP_HOST && !state.token) {
+  if (IS_APP_HOST && !state.authenticated) {
     e.preventDefault();
     location.href = "https://wirebeam.io";
   }
@@ -1023,12 +1094,11 @@ $("#auth-verify-form")?.addEventListener("submit", async (e) => {
   const code = $("#auth-code").value.replace(/\s+/g, "");
   box.classList.add("hidden");
   try {
-    const res = await api("/v1/auth/verify", {
+    await api("/v1/auth/verify", {
       method: "POST",
       body: JSON.stringify({ email: pendingAuthEmail, code }),
     });
-    state.token = res.token;
-    localStorage.setItem("wb_token", res.token);
+    try { localStorage.removeItem("wb_token"); } catch {}
     $("#auth-modal").close();
     await bootstrap();
   } catch (err) {
@@ -1040,8 +1110,9 @@ $("#auth-verify-form")?.addEventListener("submit", async (e) => {
 $("#logout-btn").addEventListener("click", async () => {
   await api("/v1/auth/logout", { method: "POST" }).catch(() => {});
   disconnectNetworkStream();
-  state.token = "";
-  localStorage.removeItem("wb_token");
+  state.authenticated = false;
+  state.user = null;
+  try { localStorage.removeItem("wb_token"); } catch {}
   location.href = "/";
 });
 
@@ -1130,7 +1201,6 @@ $("#open-invite-modal-btn")?.addEventListener("click", () => {
 });
 $$(".nav-item[data-tab]").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 $("#topbar-support-btn")?.addEventListener("click", () => switchTab("docs"));
-$("#sidebar-relay-meter")?.addEventListener("click", () => switchTab("reports"));
 $("#refresh-devices-btn").addEventListener("click", loadDevices);
 $("#toggle-add-device-btn")?.addEventListener("click", () => {
   state.showAddDevice = !state.showAddDevice;
@@ -1147,6 +1217,112 @@ $$("[data-device-filter]").forEach((chip) =>
     renderDevices(state.nodes);
   }),
 );
+$("#fleet-version-strip")?.addEventListener("click", (e) => {
+  const pill = e.target.closest("[data-version-filter]");
+  if (!pill) return;
+  const ver = pill.dataset.versionFilter || "";
+  state.deviceSearch = ver;
+  const searchEl = $("#device-search");
+  if (searchEl) searchEl.value = ver;
+  renderDevices(state.nodes);
+});
+$("#devices-select-all")?.addEventListener("change", (e) => {
+  const checked = Boolean(e.target.checked);
+  const q = state.deviceSearch.trim().toLowerCase();
+  const soonCutoff = Date.now() + 14 * 86_400_000;
+  for (const n of state.nodes) {
+    if (state.deviceFilter === "online" && !n.online) continue;
+    if (state.deviceFilter === "offline" && n.online) continue;
+    if (state.deviceFilter === "pending" && n.approved) continue;
+    if (state.deviceFilter === "quarantined" && !n.quarantined) continue;
+    if (state.deviceFilter === "expiring") {
+      if (n.key_expires_at === null || n.key_expires_at === undefined) continue;
+      if (n.key_expires_at > soonCutoff && !n.key_expired) continue;
+    }
+    if (q) {
+      const hay = `${n.name} ${n.ipv4_cidr} ${n.os || ""} ${n.client_version || ""} ${(n.tags || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    if (checked) state.selectedNodeIds.add(n.id);
+    else state.selectedNodeIds.delete(n.id);
+  }
+  renderDevices(state.nodes);
+});
+$("#bulk-clear-btn")?.addEventListener("click", () => {
+  state.selectedNodeIds.clear();
+  renderDevices(state.nodes);
+});
+$("#bulk-export-trigger")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const menu = $("#bulk-export-menu");
+  if (!menu) return;
+  const willOpen = menu.classList.contains("hidden");
+  menu.classList.toggle("hidden", !willOpen);
+  e.currentTarget.setAttribute("aria-expanded", String(willOpen));
+});
+$("#devices-bulk-bar")?.addEventListener("click", async (e) => {
+  const net = activeNetwork();
+  if (!net) return;
+  const exportBtn = e.target.closest("[data-export-format]");
+  if (exportBtn) {
+    const format = exportBtn.dataset.exportFormat;
+    $("#bulk-export-menu")?.classList.add("hidden");
+    try {
+      const params = new URLSearchParams({ format });
+      if (state.deviceFilter === "online" || state.deviceFilter === "offline") params.set("status", state.deviceFilter);
+      if (state.deviceFilter === "pending") params.set("approved", "false");
+      if (state.deviceFilter === "quarantined") params.set("quarantined", "true");
+      if (state.deviceSearch.trim()) params.set("search", state.deviceSearch.trim());
+      const res = await fetch(`/v1/networks/${encodeURIComponent(net.id)}/nodes/export?${params}`, { credentials: "same-origin" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const match = cd.match(/filename="([^"]+)"/);
+      const filename = match ? match[1] : `wirebeam-devices.${format}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${filename}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+  const btn = e.target.closest("[data-bulk-action]");
+  if (!btn) return;
+  const action = btn.dataset.bulkAction;
+  const node_ids = [...state.selectedNodeIds];
+  if (node_ids.length === 0) return;
+  const body = { node_ids, action };
+  if (action === "tag_add") {
+    const raw = prompt(`Add tags (comma-separated) to ${node_ids.length} device(s):`, "");
+    if (raw === null) return;
+    const tags = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!tags.length) return;
+    body.tags = tags;
+  } else if (action === "delete") {
+    if (!confirm(`Permanently delete ${node_ids.length} selected device(s)?`)) return;
+  }
+  try {
+    const res = await api(`/v1/networks/${encodeURIComponent(net.id)}/nodes/bulk`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (action === "delete") state.selectedNodeIds.clear();
+    loadDevices();
+    showToast(`Updated ${res.count ?? node_ids.length} device(s)`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
 $("#new-network-btn").addEventListener("click", openNewNetworkModal);
 $("#cancel-net-modal").addEventListener("click", () => $("#network-modal").close());
 $("#cancel-rename-net-modal")?.addEventListener("click", () => $("#rename-network-modal")?.close());
@@ -1277,6 +1453,14 @@ $("#devices-tbody").addEventListener("click", async (e) => {
   const copyEl = e.target.closest("[data-copy-text]");
   if (copyEl) {
     copyText(copyEl.dataset.copyText, copyEl.dataset.copyLabel || "Copied");
+    return;
+  }
+  const selectCb = e.target.closest("[data-select-node]");
+  if (selectCb) {
+    const id = selectCb.dataset.selectNode;
+    if (selectCb.checked) state.selectedNodeIds.add(id);
+    else state.selectedNodeIds.delete(id);
+    renderDevices(state.nodes);
     return;
   }
   const net = activeNetwork();
@@ -1871,9 +2055,12 @@ async function loadTunnels() {
   tb.innerHTML = tunnels
     .map((t) => {
       const displayName = t.label ? esc(t.label) : esc(t.slug);
-      const builtInLink = t.url
-        ? `<span class="row wrap" style="gap:6px;align-items:center;"><a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer"><code>${esc(t.url)}</code></a><button type="button" class="btn sm" data-copy-tunnel-url="${esc(t.url)}">Copy</button></span>`
-        : `<code>${esc(t.slug)}</code> <span class="muted">(set TUNNEL_BASE_DOMAINS)</span>`;
+      const safeBuiltInUrl = safeHttpUrl(t.url);
+      const builtInLink = safeBuiltInUrl
+        ? `<span class="row wrap" style="gap:6px;align-items:center;"><a href="${esc(safeBuiltInUrl)}" target="_blank" rel="noopener noreferrer"><code>${esc(t.url)}</code></a><button type="button" class="btn sm" data-copy-tunnel-url="${esc(safeBuiltInUrl)}">Copy</button></span>`
+        : t.url
+          ? `<code>${esc(t.url)}</code>`
+          : `<code>${esc(t.slug)}</code> <span class="muted">(set TUNNEL_BASE_DOMAINS)</span>`;
       let dnsBadge = "";
       if (t.custom_hostname) {
         const st = t.cf_dns_status || "";
@@ -1886,9 +2073,10 @@ async function loadTunnels() {
         else if (st === "auth_error") dnsBadge = `<span class="badge danger"${checkedTitle}>Token Error</span>`;
         else if (st === "error") dnsBadge = `<span class="badge warn"${checkedTitle}>DNS Error</span>`;
       }
+      const safeCustomUrl = safeHttpUrl(t.custom_url);
       const urlCell = t.custom_url
         ? `<div class="stack" style="gap:4px;">
-            <span class="row wrap" style="gap:6px;align-items:center;"><a href="${esc(t.custom_url)}" target="_blank" rel="noopener noreferrer"><code>${esc(t.custom_url)}</code></a><button type="button" class="btn sm" data-copy-tunnel-url="${esc(t.custom_url)}">Copy</button>${dnsBadge}</span>
+            <span class="row wrap" style="gap:6px;align-items:center;">${safeCustomUrl ? `<a href="${esc(safeCustomUrl)}" target="_blank" rel="noopener noreferrer"><code>${esc(t.custom_url)}</code></a><button type="button" class="btn sm" data-copy-tunnel-url="${esc(safeCustomUrl)}">Copy</button>` : `<code>${esc(t.custom_url)}</code>`}${dnsBadge}</span>
             ${t.url ? `<span class="caption muted">Fallback: <code>${esc(t.url)}</code></span>` : ""}
           </div>`
         : builtInLink;
@@ -2046,9 +2234,9 @@ $("#egress-deploy-form")?.addEventListener("submit", async (e) => {
     const baseUrl = window.location.origin;
     const token = res.join_token;
     const exitCmd = res.exit_install_command || `curl -fsSL ${baseUrl}/exit.sh | sudo sh -s -- ${token}`;
-    const cfnUrl = `https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateURL=${encodeURIComponent(`${baseUrl}/cloud/aws-egress-cfn.yaml`)}&stackName=wirebeam-static-egress&param_WirebeamBaseUrl=${encodeURIComponent(baseUrl)}&param_WirebeamJoinToken=${encodeURIComponent(token)}`;
+    const cfnUrl = `https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateURL=${encodeURIComponent(`${baseUrl}/cloud/aws-egress-cfn.yaml`)}&stackName=wirebeam-static-egress&param_WirebeamBaseUrl=${encodeURIComponent(baseUrl)}`;
     const cloudInit = `#cloud-config\nwrite_files:\n  - path: /etc/sysctl.d/99-wirebeam-egress.conf\n    permissions: "0644"\n    content: |\n      net.ipv4.ip_forward = 1\nruncmd:\n  - sysctl --system\n  - curl -fsSL ${baseUrl}/exit.sh | sh -s -- ${token}`;
-    const dockerCmd = `docker run -d --name wirebeam-egress --restart unless-stopped --cap-add=NET_ADMIN --sysctl net.ipv4.ip_forward=1 --device=/dev/net/tun -e WIREBEAM_CONFIG_DIR=/var/lib/wirebeam -v wirebeam-egress:/var/lib/wirebeam wirebeam && docker exec wirebeam-egress wirebeam up --key ${token}`;
+    const dockerCmd = `docker run -d --name wirebeam-egress --restart unless-stopped --cap-add=NET_ADMIN --sysctl net.ipv4.ip_forward=1 --device=/dev/net/tun -e WIREBEAM_CONFIG_DIR=/var/lib/wirebeam -v wirebeam-egress:/var/lib/wirebeam ghcr.io/workrr-ai/wirebeam && docker exec wirebeam-egress wirebeam up --key ${token}`;
 
     const kit = $("#egress-deploy-kit");
     kit.innerHTML = `
@@ -2071,8 +2259,12 @@ $("#egress-deploy-form")?.addEventListener("submit", async (e) => {
           <div><button type="button" class="btn sm" id="copy-egress-sh">Copy Linux command</button></div>
         </div>
         <div data-egress-kit-panel="aws" class="stack hidden" style="gap:8px;">
-          <div class="caption">Launches a t4g.nano instance with a dedicated Elastic IP via AWS CloudFormation.</div>
-          <div><a class="btn sm primary" style="display:inline-flex;" href="${esc(cfnUrl)}" target="_blank" rel="noopener noreferrer">Launch on AWS</a></div>
+          <div class="caption">Launches a t4g.nano instance with a dedicated Elastic IP via AWS CloudFormation. For security, the single-use token is omitted from the URL—copy it below and paste it into the masked <code>WirebeamJoinToken</code> (NoEcho) field in AWS Console.</div>
+          <div class="code-box">${esc(token)}</div>
+          <div class="row wrap gap">
+            <button type="button" class="btn sm" id="copy-egress-token">Copy join token</button>
+            <a class="btn sm primary" style="display:inline-flex;" href="${esc(cfnUrl)}" target="_blank" rel="noopener noreferrer">Launch on AWS</a>
+          </div>
         </div>
         <div data-egress-kit-panel="cloudinit" class="stack hidden" style="gap:8px;">
           <div class="caption">Paste into user-data on Hetzner, DigitalOcean, Vultr, or Oracle Free Tier:</div>
@@ -2095,6 +2287,7 @@ $("#egress-deploy-form")?.addEventListener("submit", async (e) => {
       });
     });
     $("#copy-egress-sh")?.addEventListener("click", () => copyText(exitCmd, "Linux exit command copied"));
+    $("#copy-egress-token")?.addEventListener("click", () => copyText(token, "Join token copied"));
     $("#copy-egress-ci")?.addEventListener("click", () => copyText(cloudInit, "Cloud-Init YAML copied"));
     $("#copy-egress-docker")?.addEventListener("click", () => copyText(dockerCmd, "Docker command copied"));
     showToast("Static egress deploy kit generated");
@@ -2139,7 +2332,6 @@ bootstrap();
 
 // ---- Settings Tab (Cloudflare Integration + Alerts) ----
 
-let lastSettingsCf = null;
 let lastSettingsAlerts = null;
 
 function switchSettingsSubTab(subtab) {
@@ -2716,7 +2908,7 @@ $("#onboarding-wizard-modal")?.addEventListener("close", stopWizardPolling);
 
 $("#wiz-start-pro-btn")?.addEventListener("click", async () => {
   await completeOnboarding();
-  if (state.features?.billing) {
+  if (state.features?.billing && $(`[data-tab="billing"]`)) {
     switchTab("billing");
   } else {
     showToast("Hosted Pro is available on Wirebeam Cloud.");

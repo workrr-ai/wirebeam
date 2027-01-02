@@ -5,10 +5,16 @@ on:
     tags: ["v*", "dev-*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -25,12 +31,14 @@ jobs:
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Determine release channel
         id: channel
+        env:
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          if [[ "${{ github.ref_name }}" == dev-* ]]; then
+          if [[ "$REF_NAME" == dev-* ]]; then
             echo "prefix=dev-" >> "$GITHUB_OUTPUT"
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
@@ -39,7 +47,7 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
             echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
       - name: Install Linux ARM64 cross-compiler
@@ -52,70 +60,123 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
-        run: cargo build --release --target ${{ matrix.target }}
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: cargo build --release --target "$MATRIX_TARGET"
       - name: Package Linux tarball
         if: runner.os == 'Linux'
+        env:
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
+          MATRIX_TARGET: ${{ matrix.target }}
+        shell: bash
         run: |
           mkdir -p dist
-          P="${{ steps.channel.outputs.prefix }}"
-          tar -czf "dist/${P}wirebeam-${{ matrix.target }}.tar.gz" \
-            -C "client/target/${{ matrix.target }}/release" wirebeam wirebeam-daemon
-          shasum -a 256 "dist/${P}wirebeam-${{ matrix.target }}.tar.gz" > "dist/${P}wirebeam-${{ matrix.target }}.sha256"
+          P="$CHANNEL_PREFIX"
+          tar -czf "dist/${P}wirebeam-${MATRIX_TARGET}.tar.gz" \
+            -C "client/target/${MATRIX_TARGET}/release" wirebeam wirebeam-daemon
+          shasum -a 256 "dist/${P}wirebeam-${MATRIX_TARGET}.tar.gz" > "dist/${P}wirebeam-${MATRIX_TARGET}.sha256"
       - name: Build & package macOS app bundle
         if: runner.os == 'macOS'
         shell: bash
         env:
           WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          WIREBEAM_OUT_DIR: dist
         run: |
           mkdir -p dist
-          P="${{ steps.channel.outputs.prefix }}"
+          P="$CHANNEL_PREFIX"
           ARCH="aarch64"
-          if [[ "${{ matrix.target }}" == x86_64-* ]]; then ARCH="x86_64"; fi
+          if [[ "$MATRIX_TARGET" == x86_64-* ]]; then ARCH="x86_64"; fi
           ARGS=(--arch "$ARCH")
           if [[ "$P" == "dev-" ]]; then ARGS+=(--dev); fi
           ./client/macos/build-app.sh "${ARGS[@]}"
-          cp "/tmp/${P}wirebeam-${{ matrix.target }}.tar.gz" dist/
-          cp "/tmp/${P}wirebeam-${{ matrix.target }}.sha256" dist/
-          cp "/tmp/${P}Wirebeam-${{ matrix.target }}.dmg" dist/
-      - name: Package Windows zip with Wintun
+          ls -lh "dist/${P}wirebeam-${MATRIX_TARGET}.tar.gz" "dist/${P}wirebeam-${MATRIX_TARGET}.sha256" "dist/${P}Wirebeam-${MATRIX_TARGET}.dmg"
+      - name: Package Windows zip with verified Wintun
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          WINTUN_ZIP_SHA256: ${{ vars.WINTUN_ZIP_SHA256 }}
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force dist | Out-Null
           New-Item -ItemType Directory -Force wintun_tmp | Out-Null
           Invoke-WebRequest -UseBasicParsing -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun_tmp/wintun.zip"
+          if ($env:WINTUN_ZIP_SHA256) {
+            $ActualZipHash = (Get-FileHash -Path "wintun_tmp/wintun.zip" -Algorithm SHA256).Hash.ToLower()
+            if ($ActualZipHash -ne $env:WINTUN_ZIP_SHA256.Trim().ToLower()) {
+              throw "wintun-0.14.1.zip SHA-256 mismatch! Expected $($env:WINTUN_ZIP_SHA256), got $ActualZipHash"
+            }
+            Write-Host "Verified wintun-0.14.1.zip SHA-256."
+          }
           Expand-Archive -Path "wintun_tmp/wintun.zip" -DestinationPath "wintun_tmp" -Force
-          $P = "${{ steps.channel.outputs.prefix }}"
-          $ZipName = "${P}wirebeam-${{ matrix.target }}.zip"
+          $WintunDll = "wintun_tmp/wintun/bin/amd64/wintun.dll"
+          $Sig = Get-AuthenticodeSignature -FilePath $WintunDll
+          if ($Sig.Status -ne "Valid" -or $Sig.SignerCertificate.Subject -notmatch "WireGuard") {
+            throw "wintun.dll Authenticode verification failed (status: $($Sig.Status), signer: $($Sig.SignerCertificate.Subject))."
+          }
+          Write-Host "Verified wintun.dll Authenticode signature: $($Sig.SignerCertificate.Subject)"
+          $P = $env:CHANNEL_PREFIX
+          $Target = $env:MATRIX_TARGET
+          $ZipName = "${P}wirebeam-${Target}.zip"
           $ZipPath = "dist/$ZipName"
-          Compress-Archive -Path "client/target/${{ matrix.target }}/release/wirebeam.exe","client/target/${{ matrix.target }}/release/wirebeam-daemon.exe","wintun_tmp/wintun/bin/amd64/wintun.dll" -DestinationPath $ZipPath -Force
+          Compress-Archive -Path "client/target/${Target}/release/wirebeam.exe","client/target/${Target}/release/wirebeam-daemon.exe",$WintunDll -DestinationPath $ZipPath -Force
           $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLower()
-          "$Hash  $ZipName" | Set-Content -Path "dist/${P}wirebeam-${{ matrix.target }}.sha256" -NoNewline
+          "$Hash  $ZipName" | Set-Content -Path "dist/${P}wirebeam-${Target}.sha256" -NoNewline
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           files: dist/*
+      - name: Check Cloudflare R2 credentials
+        id: cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Setup Node.js for lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane/package-lock.json
+      - name: Install lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        working-directory: control-plane
+        run: npm ci
       - name: Upload to Cloudflare R2
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: steps.cf.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CHANNEL_BUCKET: ${{ steps.channel.outputs.bucket }}
         shell: bash
         run: |
+          set -euo pipefail
           for f in dist/*; do
-            npx --yes wrangler r2 object put "${{ steps.channel.outputs.bucket }}/$(basename "$f")" --file="$f" --remote
+            node control-plane/node_modules/wrangler/bin/wrangler.js r2 object put "${CHANNEL_BUCKET}/$(basename "$f")" --file="$f" --remote
           done
 
   build-android:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Determine release channel
         id: channel
+        env:
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          if [[ "${{ github.ref_name }}" == dev-* ]]; then
+          if [[ "$REF_NAME" == dev-* ]]; then
             echo "prefix=dev-" >> "$GITHUB_OUTPUT"
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
@@ -124,56 +185,137 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
             echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.11.1"
+      - name: Verify Android release signing secrets are configured
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v:-}" ]; then
+              echo "Error: required Android release signing secret '$v' is not set; refusing to publish unsigned or debug APKs." >&2
+              exit 1
+            fi
+          done
       - name: Build Android JNI libs (arm64-v8a, armeabi-v7a, x86_64)
         shell: bash
         run: ./packaging/android/build-android-libs.sh
-      - name: Build Android APKs
+      - name: Build signed Android release APK
         working-directory: mobile/android
-        shell: bash
-        run: gradle assembleRelease assembleDebug --no-daemon
-      - name: Package Android artifacts
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         shell: bash
         run: |
+          set -euo pipefail
+          KEYSTORE_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/wb-android-XXXXXX.jks")"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+          gradle assembleRelease --no-daemon
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          APK_SIGNED="app/build/outputs/apk/release/app-release.apk"
+          APK_UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          OUT_APK="$GITHUB_WORKSPACE/dist/signed-release.apk"
+          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "Error: apksigner not found under ANDROID_HOME/build-tools." >&2
+            exit 1
+          fi
+          if [ -f "$APK_SIGNED" ]; then
+            cp "$APK_SIGNED" "$OUT_APK"
+          elif [ -f "$APK_UNSIGNED" ]; then
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --out "$OUT_APK" \
+              "$APK_UNSIGNED"
+          else
+            echo "Error: no release APK produced by Gradle." >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$OUT_APK"
+      - name: Package Android artifacts
+        env:
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist
-          P="${{ steps.channel.outputs.prefix }}"
-          cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk "dist/${P}Wirebeam-android.apk"
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "dist/${P}Wirebeam-android-debug.apk"
+          P="$CHANNEL_PREFIX"
+          mv dist/signed-release.apk "dist/${P}Wirebeam-android.apk"
           sha256sum "dist/${P}Wirebeam-android.apk" > "dist/${P}Wirebeam-android.sha256"
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           files: dist/*
+      - name: Check Cloudflare R2 credentials
+        id: cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Setup Node.js for lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane/package-lock.json
+      - name: Install lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        working-directory: control-plane
+        run: npm ci
       - name: Upload to Cloudflare R2
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: steps.cf.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CHANNEL_BUCKET: ${{ steps.channel.outputs.bucket }}
         shell: bash
         run: |
+          set -euo pipefail
           for f in dist/*; do
-            npx --yes wrangler r2 object put "${{ steps.channel.outputs.bucket }}/$(basename "$f")" --file="$f" --remote
+            node control-plane/node_modules/wrangler/bin/wrangler.js r2 object put "${CHANNEL_BUCKET}/$(basename "$f")" --file="$f" --remote
           done
 
   build-ios:
+    permissions:
+      contents: write
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Determine release channel
         id: channel
+        env:
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          if [[ "${{ github.ref_name }}" == dev-* ]]; then
+          if [[ "$REF_NAME" == dev-* ]]; then
             echo "prefix=dev-" >> "$GITHUB_OUTPUT"
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
@@ -182,7 +324,7 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
             echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build WirebeamFFI.xcframework
@@ -199,26 +341,52 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
       - name: Package iOS XCFramework
+        env:
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
         shell: bash
         run: |
           mkdir -p dist
-          P="${{ steps.channel.outputs.prefix }}"
+          P="$CHANNEL_PREFIX"
           (cd packaging/apple/build && zip -r -y "$GITHUB_WORKSPACE/dist/${P}WirebeamFFI-ios.xcframework.zip" WirebeamFFI.xcframework)
           shasum -a 256 "dist/${P}WirebeamFFI-ios.xcframework.zip" > "dist/${P}WirebeamFFI-ios.sha256"
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           files: dist/*
+      - name: Check Cloudflare R2 credentials
+        id: cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Setup Node.js for lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane/package-lock.json
+      - name: Install lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        working-directory: control-plane
+        run: npm ci
       - name: Upload to Cloudflare R2
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: steps.cf.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CHANNEL_BUCKET: ${{ steps.channel.outputs.bucket }}
         shell: bash
         run: |
+          set -euo pipefail
           for f in dist/*; do
-            npx --yes wrangler r2 object put "${{ steps.channel.outputs.bucket }}/$(basename "$f")" --file="$f" --remote
+            node control-plane/node_modules/wrangler/bin/wrangler.js r2 object put "${CHANNEL_BUCKET}/$(basename "$f")" --file="$f" --remote
           done
 
   publish-manifest:
@@ -227,25 +395,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Verify all client build jobs succeeded
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          ANDROID_RESULT: ${{ needs.build-android.result }}
+          IOS_RESULT: ${{ needs.build-ios.result }}
         shell: bash
         run: |
-          if [[ "${{ needs.build.result }}" != "success" ]]; then
-            echo "Desktop build matrix result is '${{ needs.build.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "Desktop build matrix result is '$BUILD_RESULT' (expected 'success'); refusing to publish partial latest.json." >&2
             exit 1
           fi
-          if [[ "${{ needs.build-android.result }}" != "success" ]]; then
-            echo "Android build result is '${{ needs.build-android.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
+          if [[ "$ANDROID_RESULT" != "success" ]]; then
+            echo "Android build result is '$ANDROID_RESULT' (expected 'success'); refusing to publish partial latest.json." >&2
             exit 1
           fi
-          if [[ "${{ needs.build-ios.result }}" != "success" ]]; then
-            echo "iOS build result is '${{ needs.build-ios.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
+          if [[ "$IOS_RESULT" != "success" ]]; then
+            echo "iOS build result is '$IOS_RESULT' (expected 'success'); refusing to publish partial latest.json." >&2
             exit 1
           fi
       - name: Determine release channel
         id: channel
+        env:
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          REF="${{ github.ref_name }}"
+          REF="$REF_NAME"
           if [[ "$REF" == dev-* ]]; then
             echo "prefix=dev-" >> "$GITHUB_OUTPUT"
             echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
@@ -257,22 +431,75 @@ jobs:
             echo "base_url=https://wirebeam.io/releases" >> "$GITHUB_OUTPUT"
             echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check Cloudflare R2 credentials
+        id: cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.cf.outputs.enabled == 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.cf.outputs.enabled == 'true'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane/package-lock.json
+      - name: Install lockfile-pinned wrangler
+        if: steps.cf.outputs.enabled == 'true'
+        working-directory: control-plane
+        run: npm ci
       - name: Generate and upload latest.json to R2
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: steps.cf.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
+          CHANNEL_BUCKET: ${{ steps.channel.outputs.bucket }}
+          CHANNEL_BASE_URL: ${{ steps.channel.outputs.base_url }}
+          CHANNEL_VERSION: ${{ steps.channel.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          P="${{ steps.channel.outputs.prefix }}"
-          BUCKET="${{ steps.channel.outputs.bucket }}"
-          BASE_URL="${{ steps.channel.outputs.base_url }}"
-          VERSION="${{ steps.channel.outputs.version }}"
+          P="$CHANNEL_PREFIX"
+          BUCKET="$CHANNEL_BUCKET"
+          BASE_URL="$CHANNEL_BASE_URL"
+          VERSION="$CHANNEL_VERSION"
           BUILD="${GITHUB_SHA:0:7}"
           PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          WRANGLER="control-plane/node_modules/wrangler/bin/wrangler.js"
           mkdir -p sha_tmp
+
+          # Fail closed on production releases if release signing key or public key is missing.
+          if [[ "$P" != "dev-" ]]; then
+            if [[ -z "${RELEASE_SIGNING_KEY:-}" ]]; then
+              echo "Error: RELEASE_SIGNING_KEY must be configured for production latest.json publishing." >&2
+              exit 1
+            fi
+            if [[ -z "${WIREBEAM_RELEASE_PUBKEY:-}" ]]; then
+              echo "Error: WIREBEAM_RELEASE_PUBKEY must be configured for production latest.json publishing." >&2
+              exit 1
+            fi
+          fi
+
+          sign_entry() {
+            local target="$1"
+            local hash="$2"
+            if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
+              MSG="${VERSION}:${BUILD}:${target}:${hash}" node -e '
+                const crypto = require("crypto");
+                const key = crypto.createPrivateKey(process.env.RELEASE_SIGNING_KEY);
+                process.stdout.write(crypto.sign(null, Buffer.from(process.env.MSG), key).toString("base64"));
+              '
+            fi
+          }
 
           TARGETS=(
             "x86_64-unknown-linux-gnu:tar.gz"
@@ -289,17 +516,10 @@ jobs:
             EXT="${entry##*:}"
             SHA_FILE="${P}wirebeam-${TARGET}.sha256"
             ARCHIVE_FILE="${P}wirebeam-${TARGET}.${EXT}"
-            if npx --yes wrangler r2 object get "${BUCKET}/${SHA_FILE}" --file="sha_tmp/${SHA_FILE}" --remote; then
+            if node "$WRANGLER" r2 object get "${BUCKET}/${SHA_FILE}" --file="sha_tmp/${SHA_FILE}" --remote; then
               HASH="$(awk '{print tolower($1)}' "sha_tmp/${SHA_FILE}")"
               if [[ "$HASH" =~ ^[0-9a-f]{64}$ ]]; then
-                SIG=""
-                if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
-                  SIG="$(MSG="${VERSION}:${BUILD}:${TARGET}:${HASH}" node -e '
-                    const crypto = require("crypto");
-                    const key = crypto.createPrivateKey(process.env.RELEASE_SIGNING_KEY);
-                    process.stdout.write(crypto.sign(null, Buffer.from(process.env.MSG), key).toString("base64"));
-                  ')"
-                fi
+                SIG="$(sign_entry "$TARGET" "$HASH")"
                 if [[ -n "$SIG" ]]; then
                   TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$TARGET" --arg u "${BASE_URL}/${ARCHIVE_FILE}" --arg h "$HASH" --arg s "$SIG" '. + {($t): {url: $u, sha256: $h, sig: $s}}')"
                 else
@@ -328,10 +548,15 @@ jobs:
             REST="${mentry#*:}"
             MSHA="${REST%%:*}"
             MARCH="${REST#*:}"
-            if npx --yes wrangler r2 object get "${BUCKET}/${MSHA}" --file="sha_tmp/${MSHA}" --remote; then
+            if node "$WRANGLER" r2 object get "${BUCKET}/${MSHA}" --file="sha_tmp/${MSHA}" --remote; then
               MHASH="$(awk '{print tolower($1)}' "sha_tmp/${MSHA}")"
               if [[ "$MHASH" =~ ^[0-9a-f]{64}$ ]]; then
-                TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$MKEY" --arg u "${BASE_URL}/${MARCH}" --arg h "$MHASH" '. + {($t): {url: $u, sha256: $h}}')"
+                MSIG="$(sign_entry "$MKEY" "$MHASH")"
+                if [[ -n "$MSIG" ]]; then
+                  TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$MKEY" --arg u "${BASE_URL}/${MARCH}" --arg h "$MHASH" --arg s "$MSIG" '. + {($t): {url: $u, sha256: $h, sig: $s}}')"
+                else
+                  TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$MKEY" --arg u "${BASE_URL}/${MARCH}" --arg h "$MHASH" '. + {($t): {url: $u, sha256: $h}}')"
+                fi
                 MOBILE_COUNT=$((MOBILE_COUNT + 1))
               else
                 echo "Invalid SHA-256 hash in ${MSHA} for ${MKEY}: '${MHASH}'" >&2
@@ -357,4 +582,4 @@ jobs:
             '{version: $version, build: $build, published_at: $published_at, force_after_hours: $force_after_hours, targets: $targets}' \
             > latest.json
           cat latest.json
-          npx --yes wrangler r2 object put "${BUCKET}/latest.json" --file=latest.json --content-type=application/json --remote
+          node "$WRANGLER" r2 object put "${BUCKET}/latest.json" --file=latest.json --content-type=application/json --remote

@@ -64,11 +64,12 @@ describe("Audit security & quality regression suite", () => {
       headers: ownerAuth,
       body: JSON.stringify({ email: "sc01-member@wirebeam.io", role: "member" }),
     });
-    await apiJson("/v1/invites/accept", {
+    const acceptRes = await apiJson("/v1/invites/accept", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: memberAuth,
       body: JSON.stringify({ token: inv.body.dev_token }),
     });
+    expect(acceptRes.status).toBe(200);
 
     const ownerKey = makeKey(1);
     const ownerNode = await apiJson<{ node: { id: string } }>(`/v1/networks/${net.id}/nodes`, {
@@ -137,7 +138,7 @@ describe("Audit security & quality regression suite", () => {
     const ws = wsRes.webSocket!;
     ws.accept();
 
-    // Send final delta with active_relays === 0 -> MUST be flushed (QC-06)
+    // Send final delta with active_relays === 0 -> MUST be flushed on disconnect (QC-06 / 5.12)
     ws.send(
       JSON.stringify({
         v: 1,
@@ -147,7 +148,9 @@ describe("Audit security & quality regression suite", () => {
         payload: { active_relays: 0, tx_bytes: 1024, rx_bytes: 2048 },
       }),
     );
-    await new Promise((r) => setTimeout(r, 80));
+    // Serialize against the DO actor before sending hb2 (avoids fixed 80 ms sleep).
+    const stub = env.NETWORK_DO.getByName(net.do_id);
+    await stub.getNode(reg.body.node.id);
 
     // Send absurd spike -> MUST be clamped far below 1e15 (SC-02)
     ws.send(
@@ -159,15 +162,21 @@ describe("Audit security & quality regression suite", () => {
         payload: { active_relays: 1, tx_bytes: 1e15, rx_bytes: 1e15 },
       }),
     );
-    await new Promise((r) => setTimeout(r, 80));
+    await stub.getNode(reg.body.node.id);
     ws.close();
 
     const month = new Date().toISOString().slice(0, 7);
-    const usage = await env.DB.prepare(
-      "SELECT estimated_bytes FROM turn_usage WHERE user_id = ? AND month_key = ?",
-    )
-      .bind(owner.userId, month)
-      .first<{ estimated_bytes: number }>();
+    let usage: { estimated_bytes: number } | null = null;
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      usage = await env.DB.prepare(
+        "SELECT estimated_bytes FROM turn_usage WHERE user_id = ? AND month_key = ?",
+      )
+        .bind(owner.userId, month)
+        .first<{ estimated_bytes: number }>();
+      if (usage && usage.estimated_bytes >= 3072) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
     expect(usage).not.toBeNull();
     expect(usage!.estimated_bytes).toBeGreaterThanOrEqual(3072);
     expect(usage!.estimated_bytes).toBeLessThan(2 * 1024 * 1024 * 1024);
@@ -233,7 +242,7 @@ describe("Audit security & quality regression suite", () => {
     }
     const acceptJson = await apiJson<{ error: string }>("/v1/invites/accept", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${invitee.token}` },
       body: JSON.stringify({ token: inv.body.dev_token }),
     });
     expect(acceptJson.status).toBe(403);
@@ -241,7 +250,11 @@ describe("Audit security & quality regression suite", () => {
     const acceptForm = await app(
       new Request("https://wirebeam.io/invites/accept", {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Bearer ${invitee.token}`,
+          Origin: "https://wirebeam.io",
+        },
         body: new URLSearchParams({ token: inv.body.dev_token }),
       }),
       env,
@@ -291,16 +304,19 @@ describe("Audit security & quality regression suite", () => {
     const ownerAuth = { "Content-Type": "application/json", Authorization: `Bearer ${owner.token}` };
     const net = await createNetwork(owner.token, "sc09-net");
 
+    const raceUser = await loginUser("sc09-race@wirebeam.io");
     const inv = await apiJson<{ dev_token: string }>(`/v1/networks/${net.id}/invites`, {
       method: "POST",
       headers: ownerAuth,
       body: JSON.stringify({ email: "sc09-race@wirebeam.io", role: "member" }),
     });
     const [r1, r2] = await Promise.all([
-      acceptNetworkInvite(env.DB, inv.body.dev_token),
-      acceptNetworkInvite(env.DB, inv.body.dev_token),
+      acceptNetworkInvite(env.DB, inv.body.dev_token, { authenticatedUserId: raceUser.userId }),
+      acceptNetworkInvite(env.DB, inv.body.dev_token, { authenticatedUserId: raceUser.userId }),
     ]);
     expect([r1.ok, r2.ok].filter(Boolean)).toHaveLength(1);
+    const winner = r1.ok ? r1 : r2;
+    expect(winner.ok && winner.session_allowed).toBe(false);
 
     // SC-10: per-email rate limit key on /v1/auth/magic-link
     const seenKeys: string[] = [];

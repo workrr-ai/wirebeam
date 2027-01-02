@@ -7,17 +7,36 @@ use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use wirebeam_core::VERSION;
 
+fn get_optional_jstring(env: &mut JNIEnv, input: &JString) -> Option<String> {
+    if input.is_null() {
+        return None;
+    }
+    match env.get_string(input) {
+        Ok(s) => Some(s.into()),
+        Err(_) => {
+            let _ = env.exception_clear();
+            None
+        }
+    }
+}
+
+fn new_jstring_or_null(env: &mut JNIEnv, value: &str) -> jstring {
+    match env.new_string(value) {
+        Ok(s) => s.into_raw(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_version(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    catch_unwind(AssertUnwindSafe(|| {
-        env.new_string(VERSION)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
-    }))
-    .unwrap_or(std::ptr::null_mut())
+    catch_unwind(AssertUnwindSafe(|| new_jstring_or_null(&mut env, VERSION)))
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -28,18 +47,20 @@ pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_enrollJoinToken(
     device_name: JString,
 ) -> jstring {
     catch_unwind(AssertUnwindSafe(|| {
-        let tok: String = env.get_string(&join_token).map(|s| s.into()).unwrap_or_default();
-        let name: String = env
-            .get_string(&device_name)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "android-device".into());
+        let Some(tok) = get_optional_jstring(&mut env, &join_token) else {
+            return new_jstring_or_null(
+                &mut env,
+                &serde_json::json!({ "ok": false, "error": "Missing join_token" }).to_string(),
+            );
+        };
+        let name = get_optional_jstring(&mut env, &device_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "android-device".into());
         let json = match enroll_with_join_token(&tok, &name, "android") {
             Ok(cfg) => serde_json::json!({ "ok": true, "config": cfg }).to_string(),
             Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
         };
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        new_jstring_or_null(&mut env, &json)
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -53,15 +74,10 @@ pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_startTunnelFd(
     exit_node: JString,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
-        let cfg: String = env.get_string(&config_json).map(|s| s.into()).unwrap_or_default();
-        let exit_opt: Option<String> = if exit_node.is_null() {
-            None
-        } else {
-            env.get_string(&exit_node)
-                .ok()
-                .map(|s| String::from(s))
-                .filter(|s| !s.is_empty())
+        let Some(cfg) = get_optional_jstring(&mut env, &config_json) else {
+            return 0;
         };
+        let exit_opt = get_optional_jstring(&mut env, &exit_node).filter(|s| !s.is_empty());
         match MobileTunnelEngine::start_with_tun_fd_io(&cfg, tun_fd, exit_opt) {
             Ok(engine) => register_handle(engine) as jlong,
             Err(_) => 0,
@@ -84,11 +100,7 @@ pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_setExitNode(
         let Some(engine) = get_handle(handle as u64) else {
             return JNI_FALSE;
         };
-        let target: Option<String> = if exit_node.is_null() {
-            None
-        } else {
-            env.get_string(&exit_node).ok().map(|s| String::from(s))
-        };
+        let target = get_optional_jstring(&mut env, &exit_node);
         if engine.set_exit_node(target.as_deref()) {
             JNI_TRUE
         } else {
@@ -100,7 +112,7 @@ pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_setExitNode(
 
 #[no_mangle]
 pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_getStatusJson(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
 ) -> jstring {
@@ -112,9 +124,7 @@ pub extern "system" fn Java_io_wirebeam_app_WirebeamNative_getStatusJson(
         } else {
             "{}".to_string()
         };
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        new_jstring_or_null(&mut env, &json)
     }))
     .unwrap_or(std::ptr::null_mut())
 }

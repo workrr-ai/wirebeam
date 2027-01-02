@@ -88,22 +88,215 @@ pub fn ensure_not_symlink(path: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Opens a sensitive file for writing safely:
-/// - Ensures parent directory exists (mode `0o700` on Unix).
-/// - Rejects symlink targets (`symlink_metadata` + `O_NOFOLLOW` on Unix).
-/// - Tightens permissions to `0o600` via `fchmod` after opening (even for pre-existing `0o644` files).
-pub fn open_secret_file_write(path: &Path) -> Result<fs::File, std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+/// Validates that `network_id` is a safe single path/URL identifier segment.
+pub fn validate_network_id(network_id: &str) -> bool {
+    !network_id.is_empty()
+        && network_id.len() <= 128
+        && network_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Validates that `key_path` contains no parent traversal (`..`) or symlinks and resolves
+/// strictly inside the canonical `allowed_dir`.
+pub fn validate_private_key_path_in_dir(
+    key_path: &Path,
+    allowed_dir: &Path,
+) -> Result<PathBuf, std::io::Error> {
+    use std::path::Component;
+
+    let raw = key_path.to_string_lossy();
+    if raw.is_empty() || raw.bytes().any(|b| b == 0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Private key path is empty or contains NUL bytes",
+        ));
+    }
+    if key_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Refusing private key path with '..': {}", key_path.display()),
+        ));
+    }
+    if !key_path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Private key path must be absolute: {}", key_path.display()),
+        ));
+    }
+
+    ensure_not_symlink(allowed_dir)?;
+    let canon_dir = fs::canonicalize(allowed_dir)?;
+
+    // Accept either the raw `allowed_dir` prefix (e.g. `/var/...` on macOS where `/var` is a
+    // system symlink to `/private/var`) or the canonical `canon_dir` prefix, and reject symlinks
+    // on `allowed_dir` itself and every component inside it.
+    let (base_dir, rel) = if let Ok(r) = key_path.strip_prefix(&canon_dir) {
+        (canon_dir.clone(), r)
+    } else if let Ok(r) = key_path.strip_prefix(allowed_dir) {
+        (canon_dir.clone(), r)
+    } else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "Private key path {} escapes allowed config directory {}",
+                key_path.display(),
+                canon_dir.display()
+            ),
+        ));
+    };
+
+    if rel.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Private key path must name a file inside the config directory",
+        ));
+    }
+
+    let mut resolved = base_dir;
+    let mut missing_seen = false;
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(part) => {
+                resolved.push(part);
+            }
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Invalid component in private key path: {}", key_path.display()),
+                ));
+            }
         }
+        if !missing_seen {
+            match fs::symlink_metadata(&resolved) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "Refusing symlink component in private key path: {}",
+                                resolved.display()
+                            ),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing_seen = true;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    if !resolved.starts_with(&canon_dir) || resolved == canon_dir {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "Private key path {} escapes allowed config directory {}",
+                resolved.display(),
+                canon_dir.display()
+            ),
+        ));
+    }
+    Ok(resolved)
+}
+
+#[cfg(windows)]
+fn apply_windows_secret_acl(path: &Path, is_dir: bool) -> Result<(), std::io::Error> {
+    let path_str = path.to_string_lossy();
+    if path_str.is_empty() || path_str.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Refusing to apply Windows ACL to invalid path",
+        ));
+    }
+    let inherit = if is_dir { "(OI)(CI)(F)" } else { "(F)" };
+    let sys_grant = format!("*S-1-5-18:{inherit}");
+    let admins_grant = format!("*S-1-5-32-544:{inherit}");
+    let mut cmd = std::process::Command::new("icacls");
+    cmd.arg(path)
+        .args(["/inheritance:r", "/grant:r", &sys_grant, "/grant:r", &admins_grant]);
+    if let Ok(user) = std::env::var("USERNAME") {
+        let trimmed = user.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 128
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'$' | b' '))
+        {
+            let user_grant = format!("{trimmed}:{inherit}");
+            cmd.args(["/grant:r", &user_grant]);
+        }
+    }
+    let status = cmd.status()?;
+    if !status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("icacls failed for {} with status {status}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_secret_parent_dir(parent: &Path) -> Result<(), std::io::Error> {
+    if parent.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Refusing to use symlink parent directory: {}", parent.display()),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Parent path is not a directory: {}", parent.display()),
+                ));
+            }
+            // Do NOT chmod/chown pre-existing directories the daemon did not create.
+            return Ok(());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(parent)?;
+    }
+    #[cfg(windows)]
+    {
+        apply_windows_secret_acl(parent, true)?;
+    }
+    Ok(())
+}
+
+fn open_secret_file_internal(path: &Path, create_new: bool) -> Result<fs::File, std::io::Error> {
+    if let Some(parent) = path.parent() {
+        ensure_secret_parent_dir(parent)?;
     }
     ensure_not_symlink(path)?;
     let mut opts = fs::OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
+    if create_new {
+        opts.create_new(true).write(true);
+    } else {
+        opts.create(true).write(true).truncate(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -125,17 +318,63 @@ pub fn open_secret_file_write(path: &Path) -> Result<fs::File, std::io::Error> {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         if unsafe { geteuid() } == 0 {
             if let Some(parent) = path.parent() {
-                if let Ok(meta) = fs::metadata(parent) {
-                    let uid = meta.uid();
-                    let gid = meta.gid();
-                    if uid != 0 {
-                        let _ = unsafe { fchown(file.as_raw_fd(), uid, gid) };
+                if let Ok(meta) = fs::symlink_metadata(parent) {
+                    if meta.is_dir() && !meta.file_type().is_symlink() {
+                        let uid = meta.uid();
+                        let gid = meta.gid();
+                        if uid != 0 {
+                            let _ = unsafe { fchown(file.as_raw_fd(), uid, gid) };
+                        }
                     }
                 }
             }
         }
     }
+    #[cfg(windows)]
+    {
+        apply_windows_secret_acl(path, false)?;
+    }
     Ok(file)
+}
+
+/// Opens a sensitive file for writing safely:
+/// - Creates missing parent directories with mode `0o700` on Unix / restrictive DACL on Windows
+///   without calling `chmod`/`chown` on pre-existing directories.
+/// - Rejects symlink targets and symlink parents (`symlink_metadata` + `O_NOFOLLOW` on Unix).
+/// - Tightens file permissions to `0o600` via `fchmod` after opening (even for pre-existing `0o644` files).
+pub fn open_secret_file_write(path: &Path) -> Result<fs::File, std::io::Error> {
+    open_secret_file_internal(path, false)
+}
+
+/// Atomically writes `bytes` to a sensitive file via a `0o600` sibling temp file + `sync_all` + `rename`.
+pub fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    ensure_secret_parent_dir(parent)?;
+    ensure_not_symlink(path)?;
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid target filename"))?;
+    let nonce: u64 = rand::random();
+    let tmp_path = parent.join(format!(".{fname}.tmp.{}.{nonce:016x}", std::process::id()));
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = open_secret_file_internal(&tmp_path, true)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        ensure_not_symlink(path)?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 /// Reads a sensitive file as UTF-8 while rejecting symlink targets on Unix.
@@ -208,12 +447,9 @@ impl MultiNetworkConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), std::io::Error> {
-        use std::io::Write;
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let mut file = open_secret_file_write(path)?;
-        file.write_all(json.as_bytes())?;
-        Ok(())
+        write_secret_file_atomic(path, json.as_bytes())
     }
 
     pub fn load_or_migrate(multi_path: &Path, legacy_path: &Path) -> Self {
@@ -333,12 +569,13 @@ impl DeviceConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), std::io::Error> {
-        use std::io::Write;
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let mut file = open_secret_file_write(path)?;
-        file.write_all(json.as_bytes())?;
-        Ok(())
+        write_secret_file_atomic(path, json.as_bytes())
+    }
+
+    pub fn validate_private_key_path(&self) -> Result<PathBuf, std::io::Error> {
+        validate_private_key_path_in_dir(Path::new(&self.private_key_path), &Self::default_dir())
     }
 
     pub fn ws_url(&self) -> String {
@@ -484,5 +721,56 @@ mod tests {
         assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validates_private_key_path_confinement_and_rejects_traversal_and_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = std::env::temp_dir().join(format!("wb-cfg-confine-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let cfg_dir = base.join("config");
+        let outside_dir = base.join("outside");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Valid path directly inside allowed dir (non-existent file is allowed).
+        let ok_path = cfg_dir.join("private.key");
+        assert!(validate_private_key_path_in_dir(&ok_path, &cfg_dir).is_ok());
+
+        // Traversal '..' rejected.
+        let trav = cfg_dir.join("../outside/private.key");
+        assert!(validate_private_key_path_in_dir(&trav, &cfg_dir).is_err());
+
+        // Relative path rejected.
+        assert!(validate_private_key_path_in_dir(Path::new("private.key"), &cfg_dir).is_err());
+
+        // Outside directory rejected.
+        assert!(validate_private_key_path_in_dir(&outside_dir.join("private.key"), &cfg_dir).is_err());
+
+        // Symlink inside allowed dir pointing outside rejected.
+        let link = cfg_dir.join("evil.key");
+        symlink(outside_dir.join("real.key"), &link).unwrap();
+        assert!(validate_private_key_path_in_dir(&link, &cfg_dir).is_err());
+
+        // Pre-existing parent dir permissions must NOT be modified by open_secret_file_write.
+        let out_file = outside_dir.join("secret.txt");
+        let _ = open_secret_file_write(&out_file).unwrap();
+        assert_eq!(fs::metadata(&outside_dir).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::metadata(&out_file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Symlink parent dir rejected without modifying target dir.
+        let sym_parent = base.join("sym_parent");
+        symlink(&outside_dir, &sym_parent).unwrap();
+        assert!(open_secret_file_write(&sym_parent.join("new.txt")).is_err());
+
+        // validate_network_id checks.
+        assert!(validate_network_id("net_abc-123"));
+        assert!(!validate_network_id(""));
+        assert!(!validate_network_id("../evil"));
+        assert!(!validate_network_id("a/b"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

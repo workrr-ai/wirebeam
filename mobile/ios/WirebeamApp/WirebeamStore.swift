@@ -11,6 +11,7 @@ struct MobileConfig: Codable {
     var node_name: String
     var dns_suffix: String
     var ipv4_cidr: String
+    var cidr_prefix: String? = nil
     var device_token: String
     var public_key: String
     var private_key_path: String
@@ -117,7 +118,12 @@ final class WirebeamStore: ObservableObject {
             return false
         }
 
-        saveConfigToKeychain(cfg)
+        do {
+            try saveConfigToKeychain(cfg)
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
         config = cfg
         await refreshManager()
         return true
@@ -125,7 +131,21 @@ final class WirebeamStore: ObservableObject {
 
     func signOut() async {
         await disconnect()
-        deleteConfigFromKeychain()
+        do {
+            try deleteConfigFromKeychain()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        if let mgr = manager {
+            mgr.protocolConfiguration = nil
+            try? await mgr.removeFromPreferences()
+            manager = nil
+        } else if let list = try? await NETunnelProviderManager.loadAllFromPreferences() {
+            for mgr in list where (mgr.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "io.wirebeam.app.tunnel" {
+                mgr.protocolConfiguration = nil
+                try? await mgr.removeFromPreferences()
+            }
+        }
         config = nil
         peers = []
         peerStats = [:]
@@ -148,16 +168,14 @@ final class WirebeamStore: ObservableObject {
 
         do {
             let mgr = try await ensureManager(for: cfg)
-            guard let cfgData = try? JSONEncoder().encode(cfg),
-                  let cfgJson = String(data: cfgData, encoding: .utf8) else {
-                errorMessage = "Failed to encode device configuration."
-                return
-            }
             var options: [String: NSObject] = [
-                "config_json": cfgJson as NSString,
                 "ipv4": cfg.ipv4 as NSString,
+                "ipv4_cidr": cfg.ipv4_cidr as NSString,
                 "dns_suffix": cfg.dns_suffix as NSString,
             ]
+            if let prefix = cfg.cidr_prefix, !prefix.isEmpty {
+                options["cidr_prefix"] = prefix as NSString
+            }
             if let exitId = activeExitNodeId {
                 options["exit_node"] = exitId as NSString
             }
@@ -218,14 +236,19 @@ final class WirebeamStore: ObservableObject {
         let proto = NETunnelProviderProtocol()
         proto.providerBundleIdentifier = "io.wirebeam.app.tunnel"
         proto.serverAddress = cfg.control_url
-        if let cfgData = try? JSONEncoder().encode(cfg),
-           let cfgJson = String(data: cfgData, encoding: .utf8) {
-            proto.providerConfiguration = [
-                "config_json": cfgJson,
-                "ipv4": cfg.ipv4,
-                "dns_suffix": cfg.dns_suffix,
-            ]
+        // Store only non-secret routing metadata in providerConfiguration;
+        // private_key_base64 and device_token live exclusively in the shared Keychain.
+        var metadata: [String: Any] = [
+            "ipv4": cfg.ipv4,
+            "ipv4_cidr": cfg.ipv4_cidr,
+            "dns_suffix": cfg.dns_suffix,
+            "node_id": cfg.node_id,
+            "network_id": cfg.network_id,
+        ]
+        if let prefix = cfg.cidr_prefix, !prefix.isEmpty {
+            metadata["cidr_prefix"] = prefix
         }
+        proto.providerConfiguration = metadata
         mgr.protocolConfiguration = proto
         mgr.localizedDescription = "Wirebeam"
         mgr.isEnabled = true
@@ -262,40 +285,75 @@ final class WirebeamStore: ObservableObject {
 
     // MARK: - Keychain Persistence
 
-    private func saveConfigToKeychain(_ cfg: MobileConfig) {
-        guard let data = try? JSONEncoder().encode(cfg) else { return }
+    private func resolvedKeychainAccessGroup() -> String {
+        if let value = Bundle.main.object(forInfoDictionaryKey: "WirebeamKeychainAccessGroup") as? String {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !trimmed.contains("$(") {
+                return trimmed
+            }
+        }
+        return appGroup
+    }
+
+    private func keychainError(_ status: OSStatus, action: String) -> NSError {
+        let detail = (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
+        return NSError(
+            domain: NSOSStatusErrorDomain,
+            code: Int(status),
+            userInfo: [NSLocalizedDescriptionKey: "Keychain \(action) failed: \(detail)"]
+        )
+    }
+
+    private func saveConfigToKeychain(_ cfg: MobileConfig) throws {
+        let data = try JSONEncoder().encode(cfg)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: configKey,
-            kSecAttrAccessGroup as String: appGroup,
+            kSecAttrAccessGroup as String: resolvedKeychainAccessGroup(),
         ]
-        SecItemDelete(query as CFDictionary)
+        let delStatus = SecItemDelete(query as CFDictionary)
+        guard delStatus == errSecSuccess || delStatus == errSecItemNotFound else {
+            throw keychainError(delStatus, action: "delete")
+        }
         var attrs = query
         attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(attrs as CFDictionary, nil)
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = SecItemAdd(attrs as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw keychainError(addStatus, action: "save")
+        }
     }
 
     private func loadConfigFromKeychain() -> MobileConfig? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: configKey,
-            kSecAttrAccessGroup as String: appGroup,
+            kSecAttrAccessGroup as String: resolvedKeychainAccessGroup(),
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            errorMessage = keychainError(status, action: "read").localizedDescription
+            return nil
+        }
+        guard let data = out as? Data else { return nil }
         return try? JSONDecoder().decode(MobileConfig.self, from: data)
     }
 
-    private func deleteConfigFromKeychain() {
+    private func deleteConfigFromKeychain() throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: configKey,
-            kSecAttrAccessGroup as String: appGroup,
+            kSecAttrAccessGroup as String: resolvedKeychainAccessGroup(),
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw keychainError(status, action: "delete")
+        }
     }
 }

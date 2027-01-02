@@ -29,6 +29,20 @@ const PRO_PATHS: Array<{ method: string; path: string; body?: string }> = [
   { method: "POST", path: "/v1/networks/net_1/tunnels/tun_1/verify-dns" },
   { method: "POST", path: "/v1/networks/net_1/tunnels/tun_1/repair-dns" },
   { method: "GET", path: "/v1/networks/net_1/reports" },
+  { method: "GET", path: "/v1/networks/net_1/fleet-policy" },
+  { method: "PATCH", path: "/v1/networks/net_1/fleet-policy", body: "{}" },
+  { method: "POST", path: "/v1/networks/net_1/fleet-policy/prune", body: "{}" },
+  { method: "POST", path: "/v1/networks/net_1/fleet/nodes/bulk", body: "{}" },
+  { method: "GET", path: "/v1/networks/net_1/fleet/nodes/export?format=ansible" },
+  { method: "GET", path: "/v1/networks/net_1/ipam" },
+  { method: "POST", path: "/v1/networks/net_1/ipam/pools", body: "{}" },
+  { method: "GET", path: "/v1/networks/net_1/api-tokens" },
+  { method: "GET", path: "/v1/networks/net_1/webhooks" },
+  { method: "GET", path: "/v1/networks/net_1/config/export" },
+  { method: "POST", path: "/v1/networks/net_1/config/import", body: "{}" },
+  { method: "GET", path: "/v1/networks/net_1/sso-providers" },
+  { method: "GET", path: "/v1/networks/net_1/auth-keys/key_1/snippets?target=cloud_init" },
+  { method: "GET", path: "/v1/auth/sso/discover?email=alice@acme.com" },
 ];
 
 describe("CLOUD_PRO Service Binding extension hook", () => {
@@ -98,7 +112,7 @@ describe("CLOUD_PRO Service Binding extension hook", () => {
       );
       expect(res.status, `${tc.method} ${tc.path}`).toBe(200);
       const out = (await res.json()) as { forwarded: boolean; path: string };
-      expect(out).toEqual({ forwarded: true, path: tc.path });
+      expect(out).toEqual({ forwarded: true, path: tc.path.split("?")[0] });
     }
 
     expect(seen.length).toBe(PRO_PATHS.length);

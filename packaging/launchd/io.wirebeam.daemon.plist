@@ -6,8 +6,16 @@
     <string>io.wirebeam.daemon</string>
     <key>ProgramArguments</key>
     <array>
-      <string>/usr/local/bin/wirebeam-daemon</string>
+      <string>/Library/Application Support/Wirebeam/wirebeam-daemon</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <!-- Replace with the target user's ~/.config/wirebeam path if not using /var/lib/wirebeam -->
+      <key>WIREBEAM_CONFIG_DIR</key>
+      <string>/var/lib/wirebeam</string>
+      <key>WIREBEAM_SOCKET</key>
+      <string>/var/run/wirebeam/daemon.sock</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

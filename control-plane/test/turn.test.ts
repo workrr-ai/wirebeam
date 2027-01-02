@@ -101,11 +101,19 @@ describe("Phase 2 — Realtime TURN minting & metering", () => {
     expect(granted.status).toBe(200);
     expect(granted.body.ok).toBe(true);
     expect(granted.body.username).toBe("cf_turn_user_1");
-    expect(granted.body.ttl_seconds).toBe(3600);
+    expect(granted.body.ttl_seconds).toBe(900);
     expect(JSON.stringify(granted.body)).not.toContain("turn_secret_never_leak");
 
     // Exhaust quota and verify structured quota_exceeded response
     const month = new Date().toISOString().slice(0, 7);
+    const globalRow = await env.DB.prepare(
+      "SELECT credentials_issued, estimated_bytes FROM turn_usage WHERE user_id = '__global__' AND month_key = ?",
+    )
+      .bind(month)
+      .first<{ credentials_issued: number; estimated_bytes: number }>();
+    expect(globalRow?.credentials_issued).toBeGreaterThanOrEqual(1);
+    expect(globalRow?.estimated_bytes).toBeGreaterThanOrEqual(50 * 1024 * 1024);
+
     await env.DB.prepare(
       "UPDATE turn_usage SET estimated_bytes = 999999999999 WHERE user_id = ? AND month_key = ?",
     )
@@ -125,11 +133,14 @@ describe("Phase 2 — Realtime TURN minting & metering", () => {
     }
 
     // Test global relay safety circuit-breaker (MAX_GLOBAL_TURN_BYTES)
-    await env.DB.prepare(
-      "UPDATE turn_usage SET estimated_bytes = 1000 WHERE user_id = ? AND month_key = ?",
-    )
-      .bind(login.body.user.id, month)
-      .run();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE turn_usage SET estimated_bytes = 1000 WHERE user_id = ? AND month_key = ?",
+      ).bind(login.body.user.id, month),
+      env.DB.prepare(
+        "UPDATE turn_usage SET estimated_bytes = 1000 WHERE user_id = '__global__' AND month_key = ?",
+      ).bind(month),
+    ]);
 
     const cappedEnv = {
       ...mockEnv,
@@ -147,5 +158,12 @@ describe("Phase 2 — Realtime TURN minting & metering", () => {
       expect(globalBlocked.code).toBe("quota_exceeded");
       expect(globalBlocked.message).toContain("Global relay safety cap");
     }
+    // User reservation must have been refunded after global cap rejection
+    const userAfterGlobalBlock = await env.DB.prepare(
+      "SELECT estimated_bytes FROM turn_usage WHERE user_id = ? AND month_key = ?",
+    )
+      .bind(login.body.user.id, month)
+      .first<{ estimated_bytes: number }>();
+    expect(userAfterGlobalBlock?.estimated_bytes).toBe(1000);
   });
 });

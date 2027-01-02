@@ -11,8 +11,8 @@ Parameters:
   WirebeamBaseUrl:
     Type: String
     Default: https://wirebeam.io
-    AllowedPattern: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/.*)?$"
-    ConstraintDescription: Must be a valid HTTPS URL (e.g. https://wirebeam.io).
+    AllowedPattern: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~:/@-]*)?$"
+    ConstraintDescription: Must be a valid HTTPS URL containing only safe URL characters (no quotes, whitespace, or shell metacharacters).
     Description: Wirebeam control plane base URL (change if self-hosted)
   InstanceType:
     Type: String
@@ -51,15 +51,30 @@ Resources:
       SecurityGroupIds:
         - !Ref EgressSecurityGroup
       SourceDestCheck: false
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            Encrypted: true
+            VolumeType: gp3
       Tags:
         - Key: Name
           Value: wirebeam-static-egress
+      # NOTE: For high-assurance deployments, retrieve the single-use join token
+      # from AWS Secrets Manager or SSM SecureString instead of embedding it in UserData.
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
           set -euo pipefail
-          export WIREBEAM_BASE_URL="${WirebeamBaseUrl}"
-          curl -fsSL "${WirebeamBaseUrl}/exit.sh" | sh -s -- "${WirebeamJoinToken}"
+          BASE_URL="$(printf '%s' "${WirebeamBaseUrl}" | sed 's:/*$::')"
+          export WIREBEAM_BASE_URL="$BASE_URL"
+          TMP_EXIT="$(mktemp)"
+          trap 'rm -f "$TMP_EXIT"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL "$BASE_URL/exit.sh" -o "$TMP_EXIT"
+          WIREBEAM_AUTH_KEY="${WirebeamJoinToken}" sh "$TMP_EXIT"
 
   EgressElasticIp:
     Type: AWS::EC2::EIP

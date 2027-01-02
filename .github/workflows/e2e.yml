@@ -6,6 +6,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   e2e:
     strategy:
@@ -17,21 +20,37 @@ jobs:
     env:
       CONTROL_URL: https://dev.wirebeam.io
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Build CLI and daemon
         working-directory: client
         run: cargo build --bin wirebeam --bin wirebeam-daemon
 
-      - name: Download Wintun DLL (Windows)
+      - name: Download and verify Wintun DLL (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          WINTUN_ZIP_SHA256: ${{ vars.WINTUN_ZIP_SHA256 }}
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force wintun_tmp | Out-Null
           Invoke-WebRequest -UseBasicParsing -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun_tmp/wintun.zip"
+          if ($env:WINTUN_ZIP_SHA256) {
+            $ActualZipHash = (Get-FileHash -Path "wintun_tmp/wintun.zip" -Algorithm SHA256).Hash.ToLower()
+            if ($ActualZipHash -ne $env:WINTUN_ZIP_SHA256.Trim().ToLower()) {
+              throw "wintun-0.14.1.zip SHA-256 mismatch! Expected $($env:WINTUN_ZIP_SHA256), got $ActualZipHash"
+            }
+            Write-Host "Verified wintun-0.14.1.zip SHA-256."
+          }
           Expand-Archive -Path "wintun_tmp/wintun.zip" -DestinationPath "wintun_tmp" -Force
-          Copy-Item "wintun_tmp/wintun/bin/amd64/wintun.dll" "client/target/debug/wintun.dll" -Force
+          $WintunDll = "wintun_tmp/wintun/bin/amd64/wintun.dll"
+          $Sig = Get-AuthenticodeSignature -FilePath $WintunDll
+          if ($Sig.Status -ne "Valid" -or $Sig.SignerCertificate.Subject -notmatch "WireGuard") {
+            throw "wintun.dll Authenticode verification failed (status: $($Sig.Status), signer: $($Sig.SignerCertificate.Subject))."
+          }
+          Write-Host "Verified wintun.dll Authenticode signature: $($Sig.SignerCertificate.Subject)"
+          Copy-Item $WintunDll "client/target/debug/wintun.dll" -Force
 
       - name: Verify live release manifest has all 5 targets
         shell: bash

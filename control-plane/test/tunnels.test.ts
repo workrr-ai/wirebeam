@@ -509,4 +509,104 @@ describe("Wirebeam HTTPS Tunnels", () => {
     const res = await fetchWorker(`https://flaky-pub-1-${netSuffix}.wirebeam.app/slow`);
     expect(res.status).toBe(502);
   });
+
+  it("enforces safeReturnTo, 413 request limit, invalid handoff rejection, custom-domain ingress, and device approval checks", async () => {
+    const { safeReturnTo, handleCustomDomainTunnelIngress } = await import("../src/tunnels");
+    const { signJwt } = await import("../src/crypto");
+
+    // 0.6 / 4.5: safeReturnTo rejects protocol-relative, backslash, CRLF, and control chars
+    expect(safeReturnTo("/dashboard?tab=1#top")).toBe("/dashboard?tab=1#top");
+    expect(safeReturnTo("//evil.com/path")).toBe("/");
+    expect(safeReturnTo("/\\evil.com")).toBe("/");
+    expect(safeReturnTo("/foo\\bar")).toBe("/");
+    expect(safeReturnTo("/ok\r\nSet-Cookie: bad=1")).toBe("/");
+    expect(safeReturnTo("https://evil.com")).toBe("/");
+    expect(safeReturnTo(null)).toBe("/");
+
+    const owner = await loginUser("tun-extra-owner@example.com");
+    const { id: netId, netSuffix } = await createNetwork(owner.token, "Extra Tun Net");
+    const pendingNode = await registerNode(netId, owner.token, "pending-tun", 401, false);
+    const approvedNode = await registerNode(netId, owner.token, "approved-tun", 402, true);
+
+    // 0.3: Unapproved device cannot list/create tunnels
+    const unapprovedList = await apiJson(`/v1/networks/${netId}/tunnels`, {
+      headers: { Authorization: `Bearer ${pendingNode.device_token}` },
+    });
+    expect(unapprovedList.status).toBe(403);
+    const unapprovedCreate = await apiJson(`/v1/networks/${netId}/tunnels`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${pendingNode.device_token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ target_port: 3000 }),
+    });
+    expect(unapprovedCreate.status).toBe(403);
+
+    // Create private tunnel + set custom_hostname directly in D1 to test handleCustomDomainTunnelIngress
+    const created = await apiJson<{ tunnel: TunnelRecord }>(`/v1/networks/${netId}/tunnels`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${owner.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        node_id: approvedNode.node_id,
+        target_port: 3000,
+        slug: "custom-dom-1",
+        access_mode: "public",
+      }),
+    });
+    expect(created.status).toBe(201);
+    const tunnelId = created.body.tunnel.id;
+    const tunnelHost = `custom-dom-1-${netSuffix}.wirebeam.app`;
+
+    // Invalid/expired handoff JWT is rejected with 403
+    const expiredHandoff = await signJwt(
+      {
+        sub: owner.user_id,
+        scope: "tunnel_handoff",
+        tunnel_id: tunnelId,
+        network_id: netId,
+        tv: 1,
+      },
+      env.JWT_SECRET,
+      -10,
+    );
+    const badCb = await fetchWorker(
+      `https://${tunnelHost}/__wirebeam_auth/callback?token=${encodeURIComponent(expiredHandoff)}&return_to=/`,
+    );
+    expect(badCb.status).toBe(403);
+
+    // 413 payload too large (>10 MiB streaming request body without Content-Length header)
+    const bigStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = new Uint8Array(1024 * 1024); // 1 MiB
+        for (let i = 0; i < 11; i++) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const tooLarge = await fetchWorker(`https://${tunnelHost}/upload`, {
+      method: "POST",
+      body: bigStream,
+      duplex: "half",
+    } as RequestInit);
+    expect(tooLarge.status).toBe(413);
+
+    // Custom domain ingress returns null for control-plane hosts and proxies registered custom hostnames
+    expect(
+      await handleCustomDomainTunnelIngress(new Request("https://app.wirebeam.io/health"), env),
+    ).toBeNull();
+    await env.DB.prepare("UPDATE tunnels SET custom_hostname = 'portal.customer.example' WHERE id = ?")
+      .bind(tunnelId)
+      .run();
+    const ws = await openDeviceSocket(netId, approvedNode.device_token);
+    attachMockHttpResponder(ws, () => ({
+      status: 200,
+      headers: [["content-type", "text/plain"]],
+      chunks: [btoa("custom-ok")],
+    }));
+    const customRes = await handleCustomDomainTunnelIngress(
+      new Request("https://portal.customer.example/hello"),
+      env,
+    );
+    expect(customRes).not.toBeNull();
+    expect(customRes!.status).toBe(200);
+    expect(await customRes!.text()).toBe("custom-ok");
+    ws.close(1000, "done");
+  });
 });

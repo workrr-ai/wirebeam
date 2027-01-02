@@ -162,8 +162,8 @@ Wirebeam mints short-lived TURN credentials server-side on demand—your `TURN_A
 
 The MIT control plane (`control-plane/`) includes the complete core mesh VPN stack and runs directly in your own Cloudflare account:
 
-- **Included in Self-Hosted Core (MIT):** Unlimited users and devices, direct P2P WireGuard, BeamDNS split-DNS, visual Access Rules (ACLs) & Default-Deny, Static Egress & scoped CIDR routes, Teams, Roles, Setup Keys, Alert Webhooks, optional Cloudflare Realtime TURN relay, and **HTTPS Edge Tunnels** via your Worker's `TUNNEL_BASE_DOMAINS`.
-- **Exclusive to Wirebeam Cloud Pro (`$20/mo` flat, unlimited users):** App Gate & OIDC SSO, Wirebeam AI (65 models, Tag Policies, RPM & spend caps), Custom Tunnel Domains (`app.yourdomain.com` with Verify/Repair DNS), BYO Cloudflare (BYOC), and Pro Reports, Audit Logs & CSV/JSON Exports.
+- **Included in Self-Hosted Core (MIT):** Unlimited users and devices, direct P2P WireGuard, BeamDNS split-DNS, visual Access Rules (ACLs) & Default-Deny, Static Egress & scoped CIDR routes, Teams, Roles, Setup Keys, **Audit Log API** (`GET /v1/networks/:networkId/audit-logs`, Owner/Admin), Alert Webhooks, optional Cloudflare Realtime TURN relay, and **HTTPS Edge Tunnels** via your Worker's `TUNNEL_BASE_DOMAINS`.
+- **Exclusive to Wirebeam Cloud Pro (`$20/mo` flat, unlimited users):** App Gate & OIDC SSO, Wirebeam AI (65 models, Tag Policies, RPM & spend caps), Custom Tunnel Domains (`app.yourdomain.com` with Verify/Repair DNS), BYO Cloudflare (BYOC), and Pro Reports & CSV/JSON Exports.
 
 ---
 
@@ -227,8 +227,57 @@ Or simply re-run `./scripts/self-host.sh` from the repository root.
 | :--- | :--- | :--- |
 | `APP_ENV` | `"production"` | Runtime environment flag. |
 | `WIREBEAM_EDITION` | `"selfhosted"` | Enables clean standard homelab UI with unlimited devices & users. |
+| `PUBLIC_BASE_URL` | *(derived from `CUSTOM_DOMAIN`)* | Canonical HTTPS origin for auth redirects, magic links, and email branding. |
 | `DNS_ROOT_DOMAIN` | `"wirebeam.local"` | Root DNS suffix for auto-assigned peer hostnames. |
+| `EMAIL_FROM` / `EMAIL_REPLY_TO` | *(optional)* | Sender and reply-to addresses for Cloudflare Email Sending (verified domain required). |
 | `ALLOW_DEV_AUTH` | `"false"` | Keep `"false"` in production (disables `/v1/auth/dev-login`). |
+
+Additional optional secrets supported by `.env.selfhost` and `./scripts/self-host.sh`: `ALERT_WEBHOOK_SECRET`, `BYOC_ENCRYPTION_KEY`, and `JWT_SECRET_PREVIOUS` (used temporarily during zero-downtime JWT rotation).
+
+---
+
+## Operations: Healthchecks, Backups, DR & Secret Rotation
+
+### Health & Readiness Checks
+
+- **Liveness:** `GET /health` returns Worker configuration status (edition, capabilities).
+- **Readiness:** `GET /ready` performs a lightweight D1 connectivity probe (`SELECT 1`) so external uptime monitors can detect database or binding outages.
+
+### D1 Backup, Export & Restore Runbook
+
+Back up your D1 database regularly (and before every schema migration):
+
+```sh
+cd control-plane
+
+# 1. Export full D1 schema + data snapshot
+npx wrangler d1 export wirebeam --remote --output="backup-$(date -u +%Y%m%dT%H%M%SZ).sql" -c .wrangler.selfhost.local.jsonc
+
+# 2. Restore into a target D1 database (verify against a staging database first!)
+npx wrangler d1 execute wirebeam --remote --file=backup-YYYYMMDDTHHMMSSZ.sql -c .wrangler.selfhost.local.jsonc
+```
+
+- **RPO / RTO guidance:** For homelab deployments, schedule daily D1 exports to encrypted object storage (RPO ≤ 24h; RTO ~15 min to redeploy Worker + restore D1). For stricter RPO, enable D1 Time Travel (`wrangler d1 time-travel restore`) where supported on your Cloudflare plan.
+- **Durable Object SQLite (`NetworkDO`):** Live peer presence, signaling WebSockets, and ephemeral relay counters rebuild automatically when clients reconnect. Per-network config mirrored from D1 persists in D1 backups; re-registering/reconnecting clients restores active `NetworkDO` sessions cleanly.
+- **Upgrade & migration rollback:** Inspect recent deployments with `npx wrangler deployments list -c .wrangler.selfhost.local.jsonc` and roll back the Worker bundle via `npx wrangler rollback <deployment-id> -c .wrangler.selfhost.local.jsonc`. For schema changes, restore from the pre-migration D1 export (or D1 Time Travel bookmark).
+
+### Zero-Downtime `JWT_SECRET` Rotation
+
+Rotate `JWT_SECRET` without logging out active users or disconnecting devices:
+
+```sh
+cd control-plane
+
+# 1. Copy the current JWT_SECRET into JWT_SECRET_PREVIOUS so existing tokens stay valid
+printf '%s' "$OLD_JWT_SECRET" | npx wrangler secret put JWT_SECRET_PREVIOUS -c .wrangler.selfhost.local.jsonc
+
+# 2. Set the new JWT_SECRET (all newly issued session/device JWTs use the new secret)
+openssl rand -hex 32 | npx wrangler secret put JWT_SECRET -c .wrangler.selfhost.local.jsonc
+
+# 3. After existing sessions/device JWTs have rotated (at least 7 days for user sessions),
+#    delete JWT_SECRET_PREVIOUS so the old key is no longer accepted
+npx wrangler secret delete JWT_SECRET_PREVIOUS -c .wrangler.selfhost.local.jsonc
+```
 
 ---
 

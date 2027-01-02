@@ -37,14 +37,8 @@ const HOSTED_WIREBEAM_HOSTS = new Set(["wirebeam.io", "www.wirebeam.io", "app.wi
 
 function initHostedWorkrrAgent() {
   if (!HOSTED_WIREBEAM_HOSTS.has(location.hostname)) return;
+  // Reveal direct-link Ask Ava triggers without injecting unpinned third-party JS (no CORS/SRI on embed.js).
   document.querySelectorAll("[data-hosted-ava]").forEach((el) => el.classList.remove("hidden"));
-  if (!document.querySelector('script[data-site="wirebeam"][src*="agents.workrr.ai/embed.js"]')) {
-    const script = document.createElement("script");
-    script.src = "https://agents.workrr.ai/embed.js";
-    script.dataset.site = "wirebeam";
-    script.async = true;
-    document.head.appendChild(script);
-  }
 }
 
 window.addEventListener("hashchange", handleHash);

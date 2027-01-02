@@ -16,7 +16,7 @@ pub const ATTR_CHANNEL_NUMBER: u16 = 0x000C;
 pub const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
 pub const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 
-/// Automatic TURN fallback threshold (from WIREBEAM-HANDOFF.md Section 5.3).
+/// Automatic TURN fallback threshold when direct WireGuard handshake does not complete.
 pub const HANDSHAKE_TIMEOUT_FOR_TURN: Duration = Duration::from_secs(3);
 
 /// Prefix tagging TURN-relayed addresses inside the endpoint list so peers never confuse
@@ -88,7 +88,7 @@ fn push_attr(out: &mut Vec<u8>, attr_type: u16, value: &[u8]) {
     out.extend(std::iter::repeat_n(0u8, pad));
 }
 
-fn encode_xor_addr(addr: SocketAddr) -> Vec<u8> {
+fn encode_xor_addr(addr: SocketAddr, tx_id: &[u8; 12]) -> Vec<u8> {
     let mut v = Vec::new();
     let cookie_b = STUN_MAGIC_COOKIE.to_be_bytes();
     let xport = addr.port() ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
@@ -110,7 +110,9 @@ fn encode_xor_addr(addr: SocketAddr) -> Vec<u8> {
             for (o, cb) in octets[..4].iter().zip(cookie_b.iter()) {
                 v.push(o ^ cb);
             }
-            v.extend_from_slice(&octets[4..16]);
+            for (o, tb) in octets[4..16].iter().zip(tx_id.iter()) {
+                v.push(o ^ tb);
+            }
         }
     }
     v
@@ -132,7 +134,7 @@ pub fn build_turn_allocate_request(tx_id: [u8; 12]) -> Vec<u8> {
 /// Builds an RFC 5766 TURN CreatePermission Request for a peer address.
 pub fn build_turn_create_permission(tx_id: [u8; 12], peer: SocketAddr) -> Vec<u8> {
     let mut attrs = Vec::new();
-    push_attr(&mut attrs, ATTR_XOR_PEER_ADDRESS, &encode_xor_addr(peer));
+    push_attr(&mut attrs, ATTR_XOR_PEER_ADDRESS, &encode_xor_addr(peer, &tx_id));
     let mut msg = Vec::with_capacity(20 + attrs.len());
     msg.extend_from_slice(&TURN_CREATE_PERMISSION_REQUEST.to_be_bytes());
     msg.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
@@ -151,7 +153,7 @@ pub fn build_turn_channel_bind(tx_id: [u8; 12], channel: u16, peer: SocketAddr) 
         0,
         0,
     ]);
-    push_attr(&mut attrs, ATTR_XOR_PEER_ADDRESS, &encode_xor_addr(peer));
+    push_attr(&mut attrs, ATTR_XOR_PEER_ADDRESS, &encode_xor_addr(peer, &tx_id));
     let mut msg = Vec::with_capacity(20 + attrs.len());
     msg.extend_from_slice(&TURN_CHANNEL_BIND_REQUEST.to_be_bytes());
     msg.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
@@ -162,12 +164,21 @@ pub fn build_turn_channel_bind(tx_id: [u8; 12], channel: u16, peer: SocketAddr) 
 }
 
 /// Frames opaque WireGuard ciphertext inside a TURN ChannelData message (4-byte header).
-pub fn encode_channel_data(channel: u16, payload: &[u8]) -> Vec<u8> {
+/// Returns `None` if `payload.len() > u16::MAX`.
+pub fn try_encode_channel_data(channel: u16, payload: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(payload.len()).ok()?;
     let mut out = Vec::with_capacity(4 + payload.len());
     out.extend_from_slice(&channel.to_be_bytes());
-    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(payload);
-    out
+    Some(out)
+}
+
+/// Frames opaque WireGuard ciphertext inside a TURN ChannelData message (4-byte header).
+/// Panics if `payload.len() > u16::MAX` (use `try_encode_channel_data` for fallible framing).
+pub fn encode_channel_data(channel: u16, payload: &[u8]) -> Vec<u8> {
+    try_encode_channel_data(channel, payload)
+        .expect("TURN ChannelData payload exceeds u16::MAX (65535 bytes)")
 }
 
 /// Decodes a TURN ChannelData message into `(channel_number, payload)`.
@@ -187,13 +198,29 @@ pub fn decode_channel_data(buf: &[u8]) -> Option<(u16, &[u8])> {
 }
 
 /// Sends a STUN Binding Request over `sock` to discover our public reflexive UDP endpoint.
+/// Ignores replies whose source `SocketAddr` does not match `stun_addr`.
 pub async fn discover_reflexive_endpoint(sock: &UdpSocket, stun_addr: SocketAddr) -> Option<SocketAddr> {
     let tx_id: [u8; 12] = rand::random();
     let req = build_stun_binding_request(tx_id);
     sock.send_to(&req, stun_addr).await.ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
     let mut buf = [0u8; 1500];
-    let recv = tokio::time::timeout(Duration::from_secs(2), sock.recv_from(&mut buf)).await.ok()?.ok()?;
-    parse_stun_binding_response(&buf[..recv.0], &tx_id)
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let (n, src) = tokio::time::timeout(remaining, sock.recv_from(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+        if src != stun_addr {
+            continue;
+        }
+        if let Some(addr) = parse_stun_binding_response(&buf[..n], &tx_id) {
+            return Some(addr);
+        }
+    }
 }
 
 fn is_mesh_ip(ip: Ipv4Addr, self_mesh_ip: Ipv4Addr) -> bool {
@@ -443,17 +470,17 @@ pub async fn probe_nat_and_endpoints(
                 break;
             }
             match tokio::time::timeout(remaining, sock.recv_from(&mut buf)).await {
-                Ok(Ok((n, _))) => {
-                    if let Some(tx) = tx_primary {
-                        if primary_res.is_none() {
+                Ok(Ok((n, src))) => {
+                    if let (Some(tx), Some(expected)) = (tx_primary, primary_stun) {
+                        if primary_res.is_none() && src == expected {
                             if let Some(addr) = parse_stun_binding_response(&buf[..n], &tx) {
                                 primary_res = Some(addr);
                                 continue;
                             }
                         }
                     }
-                    if let Some(tx) = tx_secondary {
-                        if secondary_res.is_none() {
+                    if let (Some(tx), Some(expected)) = (tx_secondary, secondary_stun) {
+                        if secondary_res.is_none() && src == expected {
                             if let Some(addr) = parse_stun_binding_response(&buf[..n], &tx) {
                                 secondary_res = Some(addr);
                             }
@@ -847,5 +874,64 @@ mod tests {
         assert!(is_excluded_v6("fd7a:115c:a1e0::8a37:400e".parse().unwrap()));
         assert!(is_excluded_v6("fe80::1".parse().unwrap()));
         assert!(!is_excluded_v6("2604:a880:4:1d0::d7cc:5000".parse().unwrap()));
+    }
+
+    #[test]
+    fn encodes_xor_addr_ipv6_with_transaction_id_and_guards_channel_data_len() {
+        let tx_id: [u8; 12] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc];
+        let ip: Ipv6Addr = "2001:db8:1234:5678:9abc:def0:1357:2468".parse().unwrap();
+        let peer = SocketAddr::new(IpAddr::V6(ip), 41820);
+        let encoded = encode_xor_addr(peer, &tx_id);
+        assert_eq!(encoded.len(), 20);
+        assert_eq!(encoded[1], 0x02);
+        // Bytes 4..8 XORed with magic cookie, bytes 8..20 XORed with tx_id.
+        let orig = ip.octets();
+        let cookie = STUN_MAGIC_COOKIE.to_be_bytes();
+        for i in 0..4 {
+            assert_eq!(encoded[4 + i], orig[i] ^ cookie[i]);
+        }
+        for i in 0..12 {
+            assert_eq!(encoded[8 + i], orig[4 + i] ^ tx_id[i]);
+        }
+
+        // Oversized payload (> u16::MAX) returns None instead of truncating.
+        let big = vec![0u8; (u16::MAX as usize) + 1];
+        assert!(try_encode_channel_data(0x4001, &big).is_none());
+        assert!(try_encode_channel_data(0x4001, b"ok").is_some());
+    }
+
+    #[tokio::test]
+    async fn discover_reflexive_endpoint_ignores_spoofed_source() {
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let real_stun = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let spoofer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let real_addr = real_stun.local_addr().unwrap();
+        let client_addr = client.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            let (n, src) = real_stun.recv_from(&mut buf).await.unwrap();
+            let tx_id: [u8; 12] = buf[8..20].try_into().unwrap();
+            // Send spoofed reply from wrong source first.
+            let make_resp = |ip: Ipv4Addr, port: u16| {
+                let mut r = vec![0u8; 32];
+                r[0..2].copy_from_slice(&STUN_BINDING_SUCCESS.to_be_bytes());
+                r[2..4].copy_from_slice(&12u16.to_be_bytes());
+                r[4..8].copy_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+                r[8..20].copy_from_slice(&tx_id);
+                r[20..22].copy_from_slice(&ATTR_XOR_MAPPED_ADDRESS.to_be_bytes());
+                r[22..24].copy_from_slice(&8u16.to_be_bytes());
+                r[24..32].copy_from_slice(&encode_xor_addr(SocketAddr::new(IpAddr::V4(ip), port), &tx_id));
+                r
+            };
+            assert!(n >= 20);
+            spoofer.send_to(&make_resp(Ipv4Addr::new(198, 51, 100, 99), 1111), client_addr).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            real_stun.send_to(&make_resp(Ipv4Addr::new(203, 0, 113, 7), 41820), src).await.unwrap();
+        });
+
+        let got = discover_reflexive_endpoint(&client, real_addr).await.unwrap();
+        assert_eq!(got, "203.0.113.7:41820".parse().unwrap());
+        srv.await.unwrap();
     }
 }

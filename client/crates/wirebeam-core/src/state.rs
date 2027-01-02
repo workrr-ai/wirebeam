@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -141,43 +142,66 @@ pub struct MeshState {
     pub stats: HashMap<String, PeerStats>,
 }
 
+fn strip_dns_suffix_ci<'a>(q: &'a str, suffix: &str) -> Option<&'a str> {
+    if suffix.is_empty() || q.len() <= suffix.len() + 1 {
+        return None;
+    }
+    let split = q.len() - suffix.len();
+    if q.as_bytes()[split - 1] != b'.' {
+        return None;
+    }
+    if q[split..].eq_ignore_ascii_case(suffix) {
+        Some(&q[..split - 1])
+    } else {
+        None
+    }
+}
+
 impl MeshState {
-    pub fn resolve_name(&self, query: &str) -> Option<String> {
-        let q = query.trim_end_matches('.').to_lowercase();
-        let suffix = self.dns_suffix.to_lowercase();
+    /// Zero-allocation hostname resolution returning a parsed `Ipv4Addr`.
+    pub fn resolve_name_ip(&self, query: &str) -> Option<Ipv4Addr> {
+        let q = query.trim().trim_end_matches('.');
+        if q.is_empty() {
+            return None;
+        }
+        let suffix = self.dns_suffix.trim_end_matches('.');
         let self_ip = if !self.self_ipv4.is_empty() {
-            Some(
-                self.self_ipv4
-                    .split('/')
-                    .next()
-                    .unwrap_or(&self.self_ipv4)
-                    .to_string(),
-            )
+            let ip_part = self.self_ipv4.split('/').next().unwrap_or(&self.self_ipv4);
+            ip_part.parse::<Ipv4Addr>().ok()
         } else {
             None
         };
 
         // Mesh AI Binding resolves ai.<dns_suffix> to self_ipv4
         // when enabled on an approved, non-expired node (fail-closed otherwise).
-        if !suffix.is_empty() && q == format!("ai.{suffix}") {
-            if self.mesh_ai_enabled && self.approved && !self.key_expired {
-                return self_ip;
+        if let Some(prefix) = strip_dns_suffix_ci(q, suffix) {
+            if prefix.eq_ignore_ascii_case("ai") {
+                if self.mesh_ai_enabled && self.approved && !self.key_expired {
+                    return self_ip;
+                }
+                return None;
             }
-            return None;
         }
 
         if !self.magic_dns_enabled {
             return None;
         }
-        let label = q.strip_suffix(&format!(".{suffix}")).unwrap_or(&q);
-        if !self.self_name.is_empty() && label == self.self_name.to_lowercase() {
+        let label = strip_dns_suffix_ci(q, suffix).unwrap_or(q);
+        if !self.self_name.is_empty() && label.eq_ignore_ascii_case(&self.self_name) {
             if let Some(ip) = self_ip {
                 return Some(ip);
             }
         }
         self.peers
             .iter()
-            .find(|p| p.approved && p.name.to_lowercase() == label)
-            .map(|p| p.ipv4_cidr.split('/').next().unwrap_or(&p.ipv4_cidr).to_string())
+            .find(|p| p.approved && p.name.eq_ignore_ascii_case(label))
+            .and_then(|p| {
+                let ip_part = p.ipv4_cidr.split('/').next().unwrap_or(&p.ipv4_cidr);
+                ip_part.parse::<Ipv4Addr>().ok()
+            })
+    }
+
+    pub fn resolve_name(&self, query: &str) -> Option<String> {
+        self.resolve_name_ip(query).map(|ip| ip.to_string())
     }
 }

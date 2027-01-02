@@ -2,10 +2,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
-use wirebeam_core::dns::{handle_dns_query, handle_multi_dns_query};
+use wirebeam_core::dns::handle_multi_dns_query_refs;
+#[cfg(test)]
+use wirebeam_core::dns::handle_dns_query;
 #[cfg(test)]
 pub use wirebeam_core::dns::resolve_mesh_dns;
-pub use wirebeam_core::dns::resolve_multi_mesh_dns;
+pub use wirebeam_core::dns::resolve_multi_mesh_dns_refs;
 #[cfg(test)]
 use std::net::Ipv4Addr;
 #[cfg(test)]
@@ -28,7 +30,59 @@ const RESERVED_CONTROL_DOMAINS: &[&str] = &[
     "api.wirebeam.io",
     "admin.wirebeam.io",
     "staging.wirebeam.io",
+    "ai.wirebeam.io",
+    "auth.wirebeam.io",
 ];
+
+#[cfg(target_os = "macos")]
+fn write_resolver_file_safe(dir: &std::path::Path, filename: &str, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // macOS O_NOFOLLOW = 0x0100.
+    const O_NOFOLLOW: i32 = 0x0100;
+    wirebeam_core::config::ensure_not_symlink(dir)?;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(filename);
+    wirebeam_core::config::ensure_not_symlink(&path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o644)
+        .custom_flags(O_NOFOLLOW)
+        .open(&path)?;
+    f.write_all(contents.as_bytes())?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn remove_managed_resolver_file_safe(dir: &std::path::Path, filename: &str) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW: i32 = 0x0100;
+    let path = dir.join(filename);
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return;
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(&path)
+    else {
+        return;
+    };
+    let mut content = String::new();
+    if f.read_to_string(&mut content).is_ok()
+        && (content.contains(RESOLVER_MARKER) || content.contains(LEGACY_RESOLVER_MARKER))
+    {
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+    }
+}
 
 /// Validates a DNS suffix strictly before writing `/etc/resolver/<suffix>` or invoking OS tools.
 pub fn is_valid_dns_suffix(suffix: &str) -> bool {
@@ -94,7 +148,7 @@ pub fn apply_split_dns(iface: &str, dns_suffix: &str, dns_addr: &str, dry_run: b
         };
         let dir = std::path::Path::new("/etc/resolver");
         let path = dir.join(dns_suffix);
-        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, contents)) {
+        if let Err(e) = write_resolver_file_safe(dir, dns_suffix, &contents) {
             eprintln!(
                 "BeamDNS: could not write {} ({e}) — run wirebeam-daemon with sudo for system-wide *.{dns_suffix} resolution.",
                 path.display()
@@ -175,12 +229,7 @@ pub fn cleanup_split_dns(iface: &str, dns_suffix: &str, dry_run: bool) {
     #[cfg(target_os = "macos")]
     {
         let _ = iface;
-        let path = std::path::Path::new("/etc/resolver").join(dns_suffix);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if content.contains(RESOLVER_MARKER) || content.contains(LEGACY_RESOLVER_MARKER) {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
+        remove_managed_resolver_file_safe(std::path::Path::new("/etc/resolver"), dns_suffix);
     }
 
     #[cfg(target_os = "linux")]
@@ -268,14 +317,9 @@ pub fn apply_ai_split_dns(
         };
         let dir = std::path::Path::new("/etc/resolver");
         // Clean up any legacy ai.wirebeam.io resolver file created by older builds.
-        let legacy_path = dir.join("ai.wirebeam.io");
-        if let Ok(content) = std::fs::read_to_string(&legacy_path) {
-            if content.contains(RESOLVER_MARKER) || content.contains(LEGACY_RESOLVER_MARKER) {
-                let _ = std::fs::remove_file(&legacy_path);
-            }
-        }
+        remove_managed_resolver_file_safe(dir, "ai.wirebeam.io");
         let path = dir.join(&ai_host);
-        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, contents)) {
+        if let Err(e) = write_resolver_file_safe(dir, &ai_host, &contents) {
             eprintln!("Mesh AI DNS: could not write {} ({e})", path.display());
         } else {
             println!("Mesh AI DNS enabled: {ai_host} -> {dns_addr} ({})", path.display());
@@ -336,20 +380,10 @@ pub fn cleanup_ai_split_dns(
         let _ = (iface, magic_dns_enabled, dns_addr);
         let dir = std::path::Path::new("/etc/resolver");
         if let Some(host) = ai_host {
-            let path = dir.join(host);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if content.contains(RESOLVER_MARKER) || content.contains(LEGACY_RESOLVER_MARKER) {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
+            remove_managed_resolver_file_safe(dir, &host);
         }
         // Best-effort cleanup of legacy ai.wirebeam.io resolver file.
-        let legacy_path = dir.join("ai.wirebeam.io");
-        if let Ok(content) = std::fs::read_to_string(&legacy_path) {
-            if content.contains(RESOLVER_MARKER) || content.contains(LEGACY_RESOLVER_MARKER) {
-                let _ = std::fs::remove_file(&legacy_path);
-            }
-        }
+        remove_managed_resolver_file_safe(dir, "ai.wirebeam.io");
     }
 
     #[cfg(target_os = "linux")]
@@ -379,6 +413,7 @@ pub fn cleanup_ai_split_dns(
 }
 
 /// Serves BeamDNS queries on an already-bound UDP socket.
+#[cfg(test)]
 pub async fn serve_dns_socket(sock: UdpSocket, state: Arc<RwLock<MeshState>>) -> std::io::Result<()> {
     let mut buf = [0u8; 512];
     loop {
@@ -390,14 +425,7 @@ pub async fn serve_dns_socket(sock: UdpSocket, state: Arc<RwLock<MeshState>>) ->
     }
 }
 
-/// Runs the local UDP DNS responder for `*.<dns_suffix>` mesh names.
-#[allow(dead_code)]
-pub async fn run_dns_server(bind_addr: &str, state: Arc<RwLock<MeshState>>) -> std::io::Result<()> {
-    let sock = UdpSocket::bind(bind_addr).await?;
-    serve_dns_socket(sock, state).await
-}
-
-/// Serves BeamDNS queries across multiple simultaneously connected mesh networks.
+/// Serves BeamDNS queries across multiple simultaneously connected mesh networks without cloning `MeshState`.
 pub async fn serve_multi_dns_socket(
     sock: UdpSocket,
     states: Arc<RwLock<Vec<Arc<RwLock<MeshState>>>>>,
@@ -406,12 +434,16 @@ pub async fn serve_multi_dns_socket(
     loop {
         let (n, peer) = sock.recv_from(&mut buf).await?;
         let query = &buf[..n];
-        let arcs: Vec<Arc<RwLock<MeshState>>> = states.read().await.clone();
-        let mut snapshots = Vec::with_capacity(arcs.len());
-        for arc in &arcs {
-            snapshots.push(arc.read().await.clone());
-        }
-        if let Some(resp) = handle_multi_dns_query(&snapshots, query) {
+        let resp = {
+            let list = states.read().await;
+            let mut guards = Vec::with_capacity(list.len());
+            for arc in list.iter() {
+                guards.push(arc.read().await);
+            }
+            let refs: Vec<&MeshState> = guards.iter().map(|g| &**g).collect();
+            handle_multi_dns_query_refs(&refs, query)
+        };
+        if let Some(resp) = resp {
             let _ = sock.send_to(&resp, peer).await;
         }
     }
@@ -534,6 +566,8 @@ mod tests {
         assert!(!is_valid_dns_suffix("api.wirebeam.io"));
         assert!(!is_valid_dns_suffix("admin.wirebeam.io"));
         assert!(!is_valid_dns_suffix("staging.wirebeam.io"));
+        assert!(!is_valid_dns_suffix("ai.wirebeam.io"));
+        assert!(!is_valid_dns_suffix("auth.wirebeam.io"));
         assert!(!is_valid_dns_suffix("localhost"));
         assert!(!is_valid_dns_suffix("../etc/passwd"));
         assert!(!is_valid_dns_suffix("team.wirebeam.io; rm -rf /"));
@@ -644,5 +678,29 @@ mod tests {
         let len = q_chaos.len();
         q_chaos[len - 2..len].copy_from_slice(&3u16.to_be_bytes()); // QCLASS CH
         assert!(parse_dns_query(&q_chaos).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resolver_file_helpers_refuse_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "wb-resolver-sec-{}",
+            wirebeam_core::crypto::random_hex_token(8)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, RESOLVER_MARKER).unwrap();
+        let link = dir.join("team.wirebeam.io");
+        symlink(&victim, &link).unwrap();
+
+        assert!(write_resolver_file_safe(&dir, "team.wirebeam.io", "evil").is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), RESOLVER_MARKER);
+        remove_managed_resolver_file_safe(&dir, "team.wirebeam.io");
+        assert!(victim.exists());
+        assert!(link.symlink_metadata().is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

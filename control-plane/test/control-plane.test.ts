@@ -55,7 +55,7 @@ async function openDeviceSocket(networkId: string, deviceToken: string): Promise
   );
   expect(res.status).toBe(101);
   const ws = res.webSocket;
-  expect(ws).toBeTruthy();
+  expect(ws).not.toBeNull();
   ws!.accept();
   return ws!;
 }
@@ -217,7 +217,18 @@ describe("Wirebeam control plane", () => {
 
     const ws3 = await openDeviceSocket(network.id, n3.body.device_token);
     const unapprovedPm = waitForEnvelope<PeerMapPayload>(ws3, (m) => m.type === "mesh.peer_map");
-    const ws1Check = waitForEnvelope<PeerMapPayload>(ws1, (m) => m.type === "mesh.peer_map");
+    let ws1SawPending = false;
+    const onWs1Msg = (evt: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(evt.data)) as WsEnvelope<PeerMapPayload>;
+        if (parsed.type === "mesh.peer_map" && parsed.payload.peers.some((p) => p.name === "pending-box")) {
+          ws1SawPending = true;
+        }
+      } catch {
+        // Ignore non-JSON frames.
+      }
+    };
+    ws1.addEventListener("message", onWs1Msg);
     ws3.send(
       JSON.stringify({
         v: 1,
@@ -227,12 +238,10 @@ describe("Wirebeam control plane", () => {
         payload: { name: "pending-box", wg_public_key: makeKey(3) },
       }),
     );
-    const [pm3, pm1After] = await Promise.all([unapprovedPm, ws1Check]);
+    const pm3 = await unapprovedPm;
     expect(pm3.payload.approved).toBe(false);
     expect(pm3.payload.peers).toEqual([]);
-    expect(pm1After.payload.peers.map((p) => p.name)).toEqual(["server"]);
-
-    // Adding an access rule broadcasts mesh.rules_sync
+    // Adding an access rule broadcasts mesh.rules_sync (also proves ws1 never received pending-box).
     const rulesPromise = waitForEnvelope<RulesSyncPayload>(
       ws1,
       (m) => m.type === "mesh.rules_sync" && m.payload.rules.length === 1,
@@ -251,6 +260,8 @@ describe("Wirebeam control plane", () => {
     });
     expect(ruleRes.status).toBe(201);
     const rulesMsg = await rulesPromise;
+    ws1.removeEventListener("message", onWs1Msg);
+    expect(ws1SawPending).toBe(false);
     expect(rulesMsg.payload.rules[0]?.port_range).toBe("22");
 
     ws1.close(1000, "done");
@@ -469,7 +480,7 @@ describe("Wirebeam control plane", () => {
     )
       .bind(owner.network.id)
       .first<{ action: string; target_type: string; target_id: string; metadata_json: string }>();
-    expect(audit).toBeTruthy();
+    expect(audit).not.toBeNull();
     expect(audit?.target_type).toBe("network");
     expect(audit?.target_id).toBe(owner.network.id);
     expect(JSON.parse(audit!.metadata_json)).toEqual({ previous_name: "personal", name: "homelab" });

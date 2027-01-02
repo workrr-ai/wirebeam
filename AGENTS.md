@@ -37,6 +37,7 @@ Never declare a push or release complete while any triggered workflow has an uni
 
 ## Project & Deploy Guardrails
 
+- **Open-Core / Paywall Boundary (Strict):** All paywalled features (**Pro**, **Fleet**, and **Enterprise**) — including their API routes, D1 migrations, Stripe billing logic, and dashboard UI plugins — **MUST** live exclusively in the private `wirebeam-cloud` repository (`/Users/shawnbure/Development/wirebeam-cloud`) behind the `CLOUD_PRO` Service Binding (`forwardToCloudPro`). Never place paywalled business logic, paywalled D1 tables/migrations, or paywalled UI inside the public MIT `wirebeam` repository.
 - **Test before pushing:**
   - Rust client workspace: `cd client && cargo test --workspace`
   - Control plane: `cd control-plane && npm test`

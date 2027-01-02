@@ -1,3 +1,4 @@
+import { hmacSha256Hex } from "./crypto";
 import { sendEmailIfConfigured } from "./email";
 import type { AlertEventType, NetworkAlertsConfig } from "./types";
 
@@ -10,13 +11,6 @@ export const ALL_ALERT_EVENTS: readonly AlertEventType[] = [
   "tunnel.public_enabled",
   "tunnel.dns_drift",
 ] as const;
-
-export const DEFAULT_ALERT_EVENTS: AlertEventType[] = [
-  "device.pending",
-  "member.joined",
-  "tunnel.public_enabled",
-  "tunnel.dns_drift",
-];
 
 export interface NetworkAlertEvent {
   type: AlertEventType;
@@ -77,7 +71,33 @@ function isBlockedIpv4(ip: string): boolean {
   return false;
 }
 
-export function validateAlertWebhookUrl(rawUrl: string): string {
+function collectBlockedDomains(env?: Env): string[] {
+  const domains = new Set<string>(["wirebeam.io", "wirebeam.app", "wirebeam.dev"]);
+  if (env) {
+    const rec = env as unknown as Record<string, unknown>;
+    const pubBase = typeof rec.PUBLIC_BASE_URL === "string" ? rec.PUBLIC_BASE_URL.trim() : "";
+    if (pubBase) {
+      try {
+        const h = new URL(pubBase).hostname.toLowerCase().replace(/\.+$/, "");
+        if (h) domains.add(h);
+      } catch {
+        // Ignore malformed PUBLIC_BASE_URL.
+      }
+    }
+    const dnsRoot = typeof rec.DNS_ROOT_DOMAIN === "string" ? rec.DNS_ROOT_DOMAIN.trim().toLowerCase().replace(/^\.+|\.+$/g, "") : "";
+    if (dnsRoot) domains.add(dnsRoot);
+    const singleTunnel = typeof rec.TUNNEL_BASE_DOMAIN === "string" ? rec.TUNNEL_BASE_DOMAIN.trim().toLowerCase().replace(/^\.+|\.+$/g, "") : "";
+    if (singleTunnel) domains.add(singleTunnel);
+    const listTunnel = typeof rec.TUNNEL_BASE_DOMAINS === "string" ? rec.TUNNEL_BASE_DOMAINS : "";
+    for (const part of listTunnel.split(",")) {
+      const cleaned = part.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+      if (cleaned) domains.add(cleaned);
+    }
+  }
+  return Array.from(domains);
+}
+
+export function validateAlertWebhookUrl(rawUrl: string, env?: Env): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
 
@@ -105,11 +125,15 @@ export function validateAlertWebhookUrl(rawUrl: string): string {
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
     host.endsWith(".lan") ||
-    host.endsWith(".home.arpa") ||
-    host.endsWith(".wirebeam.io") ||
-    host === "wirebeam.io"
+    host.endsWith(".home.arpa")
   ) {
-    throw new Error("Webhook URL cannot target a local, internal, or Wirebeam control-plane host.");
+    throw new Error("Webhook URL cannot target a local, internal, or Wirebeam host.");
+  }
+  const blockedDomains = collectBlockedDomains(env);
+  for (const blocked of blockedDomains) {
+    if (host === blocked || host.endsWith(`.${blocked}`)) {
+      throw new Error("Webhook URL cannot target a local, internal, or Wirebeam host.");
+    }
   }
   // Reject IPv6 literals (bracketed or raw)
   if (host.startsWith("[") || host.includes(":")) {
@@ -248,50 +272,112 @@ export async function deliverNetworkAlert(
     webhook: { attempted: false, ok: false, status: null, error: null },
   };
 
+  const tasks: Array<Promise<void>> = [];
+
   if (config.email_enabled && config.email_recipients.length > 0) {
     const rendered = renderAlertEmail(network.name, event);
     for (const to of config.email_recipients) {
       result.email.attempted += 1;
-      const sendRes = await sendEmailIfConfigured(env, {
-        to,
-        subject: rendered.subject,
-        text: rendered.text,
-        html: rendered.html,
-      });
-      if (sendRes.sent) {
-        result.email.sent += 1;
-      } else {
-        result.email.failed += 1;
-        if (sendRes.reason && !result.email.reasons.includes(sendRes.reason)) {
-          result.email.reasons.push(sendRes.reason);
-        }
-      }
+      tasks.push(
+        (async () => {
+          const sendRes = await sendEmailIfConfigured(env, {
+            to,
+            subject: rendered.subject,
+            text: rendered.text,
+            html: rendered.html,
+          });
+          if (sendRes.sent) {
+            result.email.sent += 1;
+          } else {
+            result.email.failed += 1;
+            if (sendRes.reason && !result.email.reasons.includes(sendRes.reason)) {
+              result.email.reasons.push(sendRes.reason);
+            }
+          }
+        })(),
+      );
     }
   }
 
   if (config.webhook_enabled && config.webhook_url) {
     result.webhook.attempted = true;
-    try {
-      const safeUrl = validateAlertWebhookUrl(config.webhook_url);
-      if (!safeUrl) {
-        result.webhook.error = "Webhook URL is empty.";
-      } else {
-        const body = formatWebhookBody(config.webhook_format, network, event);
-        const resp = await fetch(safeUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "Wirebeam-Alerts/1.0" },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(5000),
-        });
-        result.webhook.status = resp.status;
-        result.webhook.ok = resp.ok;
-        if (!resp.ok) {
-          result.webhook.error = `Webhook returned HTTP ${resp.status}`;
+    tasks.push(
+      (async () => {
+        let safeUrl: string;
+        try {
+          safeUrl = validateAlertWebhookUrl(config.webhook_url, env);
+        } catch (err) {
+          result.webhook.error = err instanceof Error ? err.message : "Invalid webhook URL.";
+          return;
         }
-      }
-    } catch (err) {
-      result.webhook.error = err instanceof Error ? err.message : "Webhook delivery failed.";
-    }
+        if (!safeUrl) {
+          result.webhook.error = "Webhook URL is empty.";
+          return;
+        }
+        try {
+          const body = formatWebhookBody(config.webhook_format, network, event);
+          const bodyStr = JSON.stringify(body);
+          const headers: Record<string, string> = {
+            "Content-Type": "application/json",
+            "User-Agent": "Wirebeam-Alerts/1.0",
+          };
+          const webhookSecret = env.ALERT_WEBHOOK_SECRET;
+          if (typeof webhookSecret === "string" && webhookSecret.trim().length > 0) {
+            const tsSec = Math.floor(Date.now() / 1000);
+            const sig = await hmacSha256Hex(webhookSecret.trim(), `${tsSec}.${bodyStr}`);
+            headers["X-Wirebeam-Signature"] = `t=${tsSec},v1=${sig}`;
+          }
+          const resp = await fetch(safeUrl, {
+            method: "POST",
+            headers,
+            body: bodyStr,
+            redirect: "manual",
+            signal: AbortSignal.timeout(5000),
+          });
+          result.webhook.status = resp.status;
+          if (resp.status >= 300 && resp.status < 400) {
+            result.webhook.ok = false;
+            result.webhook.error = `Webhook redirect rejected (HTTP ${resp.status}).`;
+          } else {
+            result.webhook.ok = resp.ok;
+            if (!resp.ok) {
+              result.webhook.error = `Webhook returned HTTP ${resp.status}`;
+            }
+          }
+          await resp.body?.cancel().catch(() => {});
+          if (!result.webhook.ok) {
+            console.error(
+              JSON.stringify({
+                level: "error",
+                event: "alert.webhook_failed",
+                ts: new Date().toISOString(),
+                network_id: network.id,
+                alert_type: event.type,
+                status: resp.status,
+                error: result.webhook.error,
+              }),
+            );
+          }
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : "unknown_error";
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "alert.webhook_exception",
+              ts: new Date().toISOString(),
+              network_id: network.id,
+              alert_type: event.type,
+              error: detail,
+            }),
+          );
+          result.webhook.error = "Webhook delivery failed.";
+        }
+      })(),
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
   }
 
   return result;
@@ -309,12 +395,35 @@ export function dispatchNetworkAlert(
       const config = await stub.getAlertsConfig();
       if (!config.enabled) return;
       if (!config.events.includes(event.type)) return;
-      await deliverNetworkAlert(env, { id: network.id, name: network.name }, config, {
+      const res = await deliverNetworkAlert(env, { id: network.id, name: network.name }, config, {
         ...event,
         ts: event.ts ?? Date.now(),
       });
-    } catch {
-      // Never break API requests on best-effort alert dispatch.
+      if (res.email.failed > 0 || (res.webhook.attempted && !res.webhook.ok)) {
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            event: "alert.delivery_partial_failure",
+            ts: new Date().toISOString(),
+            network_id: network.id,
+            alert_type: event.type,
+            email_failed: res.email.failed,
+            webhook_ok: res.webhook.ok,
+            webhook_status: res.webhook.status,
+          }),
+        );
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "alert.dispatch_failed",
+          ts: new Date().toISOString(),
+          network_id: network.id,
+          alert_type: event.type,
+          error: err instanceof Error ? err.message : "unknown_error",
+        }),
+      );
     }
   })();
 

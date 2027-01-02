@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { pruneRetentionData } from "../src/index";
 
 describe("D1 tiered retention pruner", () => {
-  it("prunes magic_links >24h and telemetry by owner tier (7d free / 90d pro)", async () => {
+  it("prunes magic_links >24h and telemetry by owner tier (30d free / 90d pro)", async () => {
     const now = Date.now();
     const day = 86_400_000;
 
@@ -34,13 +34,13 @@ describe("D1 tiered retention pruner", () => {
       env.DB.prepare(
         "INSERT INTO magic_links (token_hash, email, expires_at, created_at) VALUES (?, ?, ?, ?)",
       ).bind("ml_new", "ret-free@wirebeam.io", now + day, now - 3_600_000),
-      // turn_byte_reports: free 10d (prune), free 3d (keep), pro 30d (keep), pro 100d (prune)
+      // turn_byte_reports: free 35d (prune), free 10d (keep), pro 30d (keep), pro 100d (prune)
       env.DB.prepare(
         "INSERT INTO turn_byte_reports (id, user_id, network_id, node_id, tx_bytes, rx_bytes, month_key, created_at) VALUES (?, ?, ?, ?, 100, 100, '2026-12', ?)",
-      ).bind("r_free_old", "u_free", "net_free", "n1", now - 10 * day),
+      ).bind("r_free_old", "u_free", "net_free", "n1", now - 35 * day),
       env.DB.prepare(
         "INSERT INTO turn_byte_reports (id, user_id, network_id, node_id, tx_bytes, rx_bytes, month_key, created_at) VALUES (?, ?, ?, ?, 100, 100, '2026-12', ?)",
-      ).bind("r_free_new", "u_free", "net_free", "n1", now - 3 * day),
+      ).bind("r_free_new", "u_free", "net_free", "n1", now - 10 * day),
       env.DB.prepare(
         "INSERT INTO turn_byte_reports (id, user_id, network_id, node_id, tx_bytes, rx_bytes, month_key, created_at) VALUES (?, ?, ?, ?, 100, 100, '2026-12', ?)",
       ).bind("r_pro_mid", "u_pro", "net_pro", "n2", now - 30 * day),

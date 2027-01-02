@@ -40,7 +40,11 @@ char *wirebeam_enroll_join_token(const char *join_token, const char *device_name
 /** Starts a mobile tunnel engine attached to an OS TUN file descriptor (Android VpnService). */
 WirebeamTunnel *wirebeam_tunnel_start_fd(const char *config_json, int32_t tun_fd, const char *exit_node);
 
-/** Starts a mobile tunnel engine using packet callbacks (iOS NEPacketTunnelProvider). */
+/**
+ * Starts a mobile tunnel engine using packet callbacks (iOS NEPacketTunnelProvider).
+ * `on_packet` must remain valid and thread-safe until `wirebeam_tunnel_stop` returns,
+ * and must not synchronously call `wirebeam_tunnel_stop` on the same handle.
+ */
 WirebeamTunnel *wirebeam_tunnel_start_callbacks(
     const char *config_json,
     const char *exit_node,
@@ -57,7 +61,10 @@ bool wirebeam_tunnel_set_exit_node(WirebeamTunnel *handle, const char *peer_name
 /** Returns live MeshState JSON for a running tunnel. Free with `wirebeam_free_string`. */
 char *wirebeam_tunnel_status_json(WirebeamTunnel *handle);
 
-/** Stops and frees a running WirebeamTunnel handle. */
+/**
+ * Stops and frees a running WirebeamTunnel handle.
+ * Blocks until any in-flight `on_packet` callback returns and joins TUN I/O threads.
+ */
 void wirebeam_tunnel_stop(WirebeamTunnel *handle);
 
 #ifdef __cplusplus

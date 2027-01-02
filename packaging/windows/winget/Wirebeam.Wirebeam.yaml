@@ -25,8 +25,8 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: wirebeam.exe
         PortableCommandAlias: wirebeam
-    InstallerUrl: https://wirebeam.io/releases/wirebeam-x86_64-pc-windows-msvc.zip
-    # NOTE: Update InstallerSha256 from the v0.3.0 wirebeam-x86_64-pc-windows-msvc.sha256 release artifact before submitting to winget-pkgs.
+    InstallerUrl: https://github.com/workrr-ai/wirebeam/releases/download/v0.3.0/wirebeam-x86_64-pc-windows-msvc.zip
+    # NOTE: Verify/update InstallerSha256 from the v0.3.0 GitHub Release wirebeam-x86_64-pc-windows-msvc.sha256 artifact before submitting to winget-pkgs.
     InstallerSha256: 63D52A23372A3D0D003079E70B133814D850945CAF5CA6FCDB8213C3CED7AB2C
 ManifestType: singleton
 ManifestVersion: 1.6.0

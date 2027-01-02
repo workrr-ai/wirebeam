@@ -5,17 +5,19 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
 
 jobs:
-  control-and-admin-plane:
+  control-plane:
     name: Control Plane Security Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -26,20 +28,20 @@ jobs:
           npm ci
           npm run typecheck
           npm test
-      - name: Audit npm dependencies
-        run: (cd control-plane && npm audit --audit-level=high) || true
+      - name: Audit production npm dependencies
+        working-directory: control-plane
+        run: npm audit --omit=dev --audit-level=high
 
   rust-client:
     name: Rust Client Security Tests & Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Run Rust workspace tests
         working-directory: client
         run: cargo test --workspace
-      - name: Run cargo-audit (if available)
-        uses: rustsec/audit-check@v2
-        continue-on-error: true
+      - name: Run cargo-audit
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2
         with:
           working-directory: client

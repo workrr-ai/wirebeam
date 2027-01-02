@@ -1,12 +1,10 @@
 import {
-  ensureUserByUsernameWithFreeSubscription,
-  ensureUserWithFreeSubscription,
   isUserSuspended,
   normalizeUsername,
 } from "./auth";
 import { randomId, randomToken, sha256Hex } from "./crypto";
 import { sendEmailIfConfigured } from "./email";
-import type { SubscriptionRecord } from "./types";
+import { FREE_LIMITS, type SubscriptionRecord } from "./types";
 
 export interface TeamMemberRow {
   network_id: string;
@@ -33,7 +31,10 @@ export interface PendingInviteRow {
 export async function listNetworkMembersAndInvites(
   db: D1Database,
   networkId: string,
+  opts?: { limit?: number; offset?: number },
 ): Promise<{ members: TeamMemberRow[]; invites: PendingInviteRow[] }> {
+  const limit = Math.max(1, Math.min(500, Math.floor(opts?.limit ?? 200)));
+  const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
   const [members, invites] = await Promise.all([
     db
       .prepare(
@@ -41,18 +42,20 @@ export async function listNetworkMembersAndInvites(
          FROM network_members m
          JOIN users u ON u.id = m.user_id
          WHERE m.network_id = ?
-         ORDER BY m.joined_at ASC`,
+         ORDER BY m.joined_at ASC
+         LIMIT ? OFFSET ?`,
       )
-      .bind(networkId)
+      .bind(networkId, limit, offset)
       .all<TeamMemberRow>(),
     db
       .prepare(
         `SELECT id, network_id, email, username, display_name, role, expires_at, accepted_at, created_at
          FROM network_invites
          WHERE network_id = ? AND accepted_at IS NULL AND expires_at > ?
-         ORDER BY created_at DESC`,
+         ORDER BY created_at DESC
+         LIMIT ? OFFSET ?`,
       )
-      .bind(networkId, Date.now())
+      .bind(networkId, Date.now(), limit, offset)
       .all<PendingInviteRow>(),
   ]);
 
@@ -74,8 +77,16 @@ export async function createNetworkInvite(
     enforce_user_limit?: boolean;
   },
 ): Promise<
-  | { ok: true; invite_id: string; invite_url: string; raw_token: string; email_sent: boolean }
+  | {
+      ok: true;
+      invite_id: string;
+      invite_url: string | null;
+      raw_token: string;
+      email_sent: boolean;
+      invite_kind: "email" | "username";
+    }
   | { ok: false; code: "user_limit_exceeded"; user_limit: number; current_seats: number }
+  | { ok: false; code: "username_unavailable" }
 > {
   if (params.enforce_user_limit === true) {
     const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE user_id = ?")
@@ -112,6 +123,16 @@ export async function createNetworkInvite(
   const normalizedDisplayName = params.display_name?.trim() || null;
   if (!normalizedEmail && !normalizedUsername) {
     throw new Error("Either email or username is required to create an invite.");
+  }
+
+  // 0.0: Never issue a username invite link that targets a pre-existing global account.
+  if (normalizedUsername) {
+    const existingUsername = await env.DB.prepare("SELECT id FROM users WHERE username = ?")
+      .bind(normalizedUsername)
+      .first<{ id: string }>();
+    if (existingUsername) {
+      return { ok: false, code: "username_unavailable" };
+    }
   }
 
   const inviteId = randomId("inv");
@@ -163,18 +184,21 @@ export async function createNetworkInvite(
     emailSent = emailRes.sent;
   }
 
+  const exposeInviteUrl = Boolean(normalizedUsername) || env.ALLOW_DEV_AUTH === "true";
   return {
     ok: true,
     invite_id: inviteId,
-    invite_url: inviteUrl,
+    invite_url: exposeInviteUrl ? inviteUrl : null,
     raw_token: rawToken,
     email_sent: emailSent,
+    invite_kind: normalizedEmail ? "email" : "username",
   };
 }
 
 export async function acceptNetworkInvite(
   db: D1Database,
   rawToken: string,
+  opts?: { authenticatedUserId?: string | null },
 ): Promise<
   | {
       ok: true;
@@ -183,8 +207,13 @@ export async function acceptNetworkInvite(
       email: string | null;
       username: string | null;
       role: string;
+      session_allowed: boolean;
     }
-  | { ok: false; error: string; code?: "account_suspended" }
+  | {
+      ok: false;
+      error: string;
+      code?: "account_suspended" | "auth_required" | "identity_mismatch" | "invalid_invite";
+    }
 > {
   const tokenHash = await sha256Hex(rawToken);
   const invite = await db
@@ -200,47 +229,166 @@ export async function acceptNetworkInvite(
       username: string | null;
       display_name: string | null;
       role: string;
-      invited_by: string;
+      invited_by: string | null;
       expires_at: number;
       accepted_at: number | null;
     }>();
 
-  if (!invite) return { ok: false, error: "Invite not found." };
-  if (invite.accepted_at !== null) return { ok: false, error: "Invite already accepted." };
-  if (invite.expires_at <= Date.now()) return { ok: false, error: "Invite expired." };
+  if (!invite) return { ok: false, error: "Invite not found.", code: "invalid_invite" };
+  if (invite.accepted_at !== null) return { ok: false, error: "Invite already accepted.", code: "invalid_invite" };
+  if (invite.expires_at <= Date.now()) return { ok: false, error: "Invite expired.", code: "invalid_invite" };
 
-  const user = invite.email
-    ? await ensureUserWithFreeSubscription(db, invite.email, invite.display_name ?? undefined)
-    : invite.username
-      ? await ensureUserByUsernameWithFreeSubscription(db, invite.username, invite.display_name)
-      : null;
-  if (!user) return { ok: false, error: "Invite is missing target identity." };
+  const authUserId = opts?.authenticatedUserId ?? null;
+  let targetUserId: string;
+  let targetEmail: string | null = null;
+  let targetUsername: string | null = null;
+  let sessionAllowed = false;
+  const now = Date.now();
 
-  if (await isUserSuspended(db, user.user_id)) {
-    return { ok: false, error: "Account suspended.", code: "account_suspended" };
+  if (invite.email) {
+    // 0.0: Email invites require an authenticated session whose verified email matches invite.email.
+    // Never mint a session JWT solely from an email invite token.
+    if (!authUserId) {
+      return {
+        ok: false,
+        code: "auth_required",
+        error: "Please sign in with the invited email address via magic link to accept this invite.",
+      };
+    }
+    const authUser = await db
+      .prepare("SELECT id, email, username FROM users WHERE id = ?")
+      .bind(authUserId)
+      .first<{ id: string; email: string | null; username: string | null }>();
+    if (!authUser || !authUser.email || authUser.email.toLowerCase() !== invite.email.toLowerCase()) {
+      return {
+        ok: false,
+        code: "identity_mismatch",
+        error: "Signed-in account does not match the invited email address.",
+      };
+    }
+    if (await isUserSuspended(db, authUser.id)) {
+      return { ok: false, error: "Account suspended.", code: "account_suspended" };
+    }
+    targetUserId = authUser.id;
+    targetEmail = authUser.email;
+    targetUsername = authUser.username;
+
+    const claimed = await db
+      .prepare(
+        `UPDATE network_invites
+         SET accepted_at = ?
+         WHERE id = ? AND accepted_at IS NULL AND expires_at > ?
+         RETURNING id, network_id, role, invited_by`,
+      )
+      .bind(now, invite.id, now)
+      .first<{ id: string; network_id: string; role: string; invited_by: string | null }>();
+    if (!claimed) {
+      return { ok: false, error: "Invite already accepted or expired.", code: "invalid_invite" };
+    }
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO network_members (network_id, user_id, role, invited_by, joined_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(network_id, user_id) DO UPDATE SET
+             role = CASE WHEN network_members.role = 'owner' THEN 'owner' ELSE excluded.role END`,
+        )
+        .bind(claimed.network_id, targetUserId, claimed.role, claimed.invited_by, now),
+      db
+        .prepare(
+          `INSERT INTO audit_logs (id, network_id, actor_user_id, action, target_type, target_id, metadata_json, created_at)
+           VALUES (?, ?, ?, 'member.joined', 'user', ?, ?, ?)`,
+        )
+        .bind(randomId("aud"), claimed.network_id, targetUserId, targetUserId, JSON.stringify({ role: claimed.role }), now),
+    ]);
+
+    return {
+      ok: true,
+      network_id: claimed.network_id,
+      user_id: targetUserId,
+      email: targetEmail,
+      username: targetUsername,
+      role: claimed.role,
+      session_allowed: false,
+    };
   }
 
-  const now = Date.now();
-  // SC-09: Atomically claim invite before adding membership so concurrent requests cannot race.
+  if (!invite.username) {
+    return { ok: false, error: "Invite is missing target identity.", code: "invalid_invite" };
+  }
+
+  const existingUsername = await db
+    .prepare("SELECT id, email, username FROM users WHERE username = ?")
+    .bind(invite.username)
+    .first<{ id: string; email: string | null; username: string | null }>();
+
+  if (existingUsername) {
+    // 0.0: Never mint a session JWT for a pre-existing username account from an invite token.
+    if (!authUserId || authUserId !== existingUsername.id) {
+      return {
+        ok: false,
+        code: "auth_required",
+        error: "This username already exists. Sign in as that account to accept the invite.",
+      };
+    }
+    if (await isUserSuspended(db, existingUsername.id)) {
+      return { ok: false, error: "Account suspended.", code: "account_suspended" };
+    }
+    targetUserId = existingUsername.id;
+    targetUsername = existingUsername.username;
+    targetEmail = existingUsername.email;
+    sessionAllowed = false;
+  } else {
+    targetUserId = randomId("usr");
+    targetUsername = invite.username;
+    sessionAllowed = true;
+  }
+
+  // SC-09: Atomically claim invite before creating user / adding membership.
   const claimed = await db
     .prepare(
       `UPDATE network_invites
        SET accepted_at = ?
        WHERE id = ? AND accepted_at IS NULL AND expires_at > ?
-       RETURNING id, network_id, email, username, role, invited_by`,
+       RETURNING id, network_id, username, display_name, role, invited_by`,
     )
     .bind(now, invite.id, now)
     .first<{
       id: string;
       network_id: string;
-      email: string | null;
       username: string | null;
+      display_name: string | null;
       role: string;
-      invited_by: string;
+      invited_by: string | null;
     }>();
 
   if (!claimed) {
-    return { ok: false, error: "Invite already accepted or expired." };
+    return { ok: false, error: "Invite already accepted or expired.", code: "invalid_invite" };
+  }
+
+  if (sessionAllowed) {
+    const inserted = await db
+      .prepare(
+        "INSERT OR IGNORE INTO users (id, email, username, display_name, created_at, updated_at) VALUES (?, NULL, ?, ?, ?, ?)",
+      )
+      .bind(targetUserId, targetUsername, claimed.display_name?.trim() || null, now, now)
+      .run();
+    if (!inserted.meta.changes) {
+      // Another request concurrently created this username row; never mint a session for it.
+      return {
+        ok: false,
+        code: "auth_required",
+        error: "This username already exists. Sign in as that account to accept the invite.",
+      };
+    }
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO subscriptions (user_id, tier, status, device_limit, user_limit, turn_quota_bytes, updated_at)
+         VALUES (?, 'free', 'active', ?, ?, ?, ?)`,
+      )
+      .bind(targetUserId, FREE_LIMITS.device_limit, FREE_LIMITS.user_limit, FREE_LIMITS.turn_quota_bytes, now)
+      .run();
   }
 
   await db.batch([
@@ -251,21 +399,22 @@ export async function acceptNetworkInvite(
          ON CONFLICT(network_id, user_id) DO UPDATE SET
            role = CASE WHEN network_members.role = 'owner' THEN 'owner' ELSE excluded.role END`,
       )
-      .bind(claimed.network_id, user.user_id, claimed.role, claimed.invited_by, now),
+      .bind(claimed.network_id, targetUserId, claimed.role, claimed.invited_by, now),
     db
       .prepare(
         `INSERT INTO audit_logs (id, network_id, actor_user_id, action, target_type, target_id, metadata_json, created_at)
          VALUES (?, ?, ?, 'member.joined', 'user', ?, ?, ?)`,
       )
-      .bind(randomId("aud"), claimed.network_id, user.user_id, user.user_id, JSON.stringify({ role: claimed.role }), now),
+      .bind(randomId("aud"), claimed.network_id, targetUserId, targetUserId, JSON.stringify({ role: claimed.role }), now),
   ]);
 
   return {
     ok: true,
     network_id: claimed.network_id,
-    user_id: user.user_id,
-    email: user.email,
-    username: user.username,
+    user_id: targetUserId,
+    email: targetEmail,
+    username: targetUsername,
     role: claimed.role,
+    session_allowed: sessionAllowed,
   };
 }

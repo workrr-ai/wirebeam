@@ -25,3 +25,11 @@ export function resolveEdition(env: object): { edition: Edition; features: Editi
     },
   };
 }
+
+export function isPaidTier(tier: string | null | undefined): boolean {
+  return tier === "paid" || tier === "fleet" || tier === "enterprise";
+}
+
+export function hasFleetAccess(tier: string | null | undefined, edition: Edition): boolean {
+  return edition === "selfhosted" || tier === "fleet" || tier === "enterprise";
+}

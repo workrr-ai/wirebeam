@@ -32,13 +32,20 @@ export async function hmacSha256Hex(secret: string, message: string): Promise<st
   return bytesToHex(new Uint8Array(sig));
 }
 
-export function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
+export const JWT_ISSUER = "wirebeam-control-plane";
+export const JWT_AUDIENCE = "wirebeam-api";
+
+export async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  return crypto.subtle.timingSafeEqual(digestA, digestB);
+}
+
+export async function computeKeyId(secret: string): Promise<string> {
+  const hex = await sha256Hex(`wb-kid:${secret}`);
+  return hex.slice(0, 12);
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -67,10 +74,15 @@ export async function signJwt<T extends object>(
   secret: string,
   expiresInSeconds: number,
   nowSeconds = Math.floor(Date.now() / 1000),
+  opts?: { iss?: string; aud?: string; jti?: string },
 ): Promise<string> {
-  const header = { alg: "HS256", typ: "JWT" };
+  const kid = await computeKeyId(secret);
+  const header = { alg: "HS256", typ: "JWT", kid };
   const fullPayload = {
     ...payload,
+    iss: opts?.iss ?? JWT_ISSUER,
+    aud: opts?.aud ?? JWT_AUDIENCE,
+    jti: opts?.jti ?? crypto.randomUUID(),
     iat: nowSeconds,
     exp: nowSeconds + expiresInSeconds,
   };
@@ -89,35 +101,59 @@ export async function signJwt<T extends object>(
   return `${signingInput}.${base64UrlEncode(sig)}`;
 }
 
-export async function verifyJwt<T extends { exp?: number }>(
+export async function verifyJwt<T extends { exp?: number; iss?: string; aud?: string }>(
   token: string,
-  secret: string,
+  secretOrSecrets: string | string[],
   nowSeconds = Math.floor(Date.now() / 1000),
+  opts?: { iss?: string; aud?: string },
 ): Promise<T | null> {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
   if (!headerB64 || !payloadB64 || !sigB64) return null;
 
+  const secrets = Array.isArray(secretOrSecrets) ? secretOrSecrets : [secretOrSecrets];
+  if (secrets.length === 0) return null;
+
   try {
-    const header = JSON.parse(decoder.decode(base64UrlDecode(headerB64))) as { alg?: string };
+    const header = JSON.parse(decoder.decode(base64UrlDecode(headerB64))) as { alg?: string; kid?: string };
     if (header.alg !== "HS256") return null;
 
+    let candidates = secrets;
+    if (typeof header.kid === "string" && header.kid.length > 0) {
+      const matched: string[] = [];
+      for (const s of secrets) {
+        if ((await computeKeyId(s)) === header.kid) matched.push(s);
+      }
+      if (matched.length === 0) return null;
+      candidates = matched;
+    }
+
     const signingInput = `${headerB64}.${payloadB64}`;
-    const key = await crypto.subtle.importKey(
-      "raw",
-      encoder.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"],
-    );
-    const expectedSig = base64UrlEncode(
-      new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(signingInput))),
-    );
-    if (!constantTimeEqual(expectedSig, sigB64)) return null;
+    const sigBytes = base64UrlDecode(sigB64);
+    let verified = false;
+    for (const secret of candidates) {
+      const key = await crypto.subtle.importKey(
+        "raw",
+        encoder.encode(secret),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["verify"],
+      );
+      if (await crypto.subtle.verify("HMAC", key, sigBytes as BufferSource, encoder.encode(signingInput))) {
+        verified = true;
+        break;
+      }
+    }
+    if (!verified) return null;
 
     const payload = JSON.parse(decoder.decode(base64UrlDecode(payloadB64))) as T;
     if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSeconds) {
+      return null;
+    }
+    const expectedIss = opts?.iss ?? JWT_ISSUER;
+    const expectedAud = opts?.aud ?? JWT_AUDIENCE;
+    if (payload.iss !== expectedIss || payload.aud !== expectedAud) {
       return null;
     }
     return payload;
@@ -127,9 +163,31 @@ export async function verifyJwt<T extends { exp?: number }>(
 }
 
 async function deriveAesKey(secret: string, version: "v1" | "v2"): Promise<CryptoKey> {
+  if (version === "v2") {
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(secret),
+      "HKDF",
+      false,
+      ["deriveKey"],
+    );
+    return crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: encoder.encode("wirebeam-byoc-v2"),
+        info: encoder.encode("wirebeam-aes-256-gcm"),
+      },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  }
+  // Legacy v1 KDF retained strictly for reading pre-HKDF ciphertexts.
   const keyBytes = await crypto.subtle.digest(
     "SHA-256",
-    encoder.encode(`wirebeam-byoc-${version}:${secret}`),
+    encoder.encode(`wirebeam-byoc-v1:${secret}`),
   );
   return crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
@@ -139,11 +197,7 @@ export function readByocEncryptionKey(env: object): string {
   if (typeof dedicated === "string" && dedicated.trim().length >= 16) {
     return dedicated.trim();
   }
-  const fallback = (env as { JWT_SECRET?: unknown }).JWT_SECRET;
-  if (typeof fallback === "string" && fallback.trim().length >= 16) {
-    return fallback.trim();
-  }
-  throw new Error("Neither BYOC_ENCRYPTION_KEY nor JWT_SECRET is configured.");
+  throw new Error("BYOC_ENCRYPTION_KEY is not configured (minimum 16 characters).");
 }
 
 export async function encryptSecret(plaintext: string, secret: string, aad?: string): Promise<string> {
@@ -194,9 +248,12 @@ export async function decryptByocSecret(ciphertext: string, env: object, aad: st
     const res = await decryptSecret(ciphertext, dedicated.trim(), aad);
     if (res !== null) return res;
   }
-  const jwtSecret = (env as { JWT_SECRET?: unknown }).JWT_SECRET;
-  if (typeof jwtSecret === "string" && jwtSecret.trim().length >= 16) {
-    return decryptSecret(ciphertext, jwtSecret.trim(), aad);
+  // Legacy v1 ciphertexts only: allow fallback to JWT_SECRET during migration; v2 fails closed.
+  if (ciphertext.startsWith("v1:")) {
+    const jwtSecret = (env as { JWT_SECRET?: unknown }).JWT_SECRET;
+    if (typeof jwtSecret === "string" && jwtSecret.trim().length >= 16) {
+      return decryptSecret(ciphertext, jwtSecret.trim(), aad);
+    }
   }
   return null;
 }

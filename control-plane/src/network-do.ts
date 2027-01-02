@@ -1,15 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import { readJwtSecret } from "./auth";
-import { resolveEdition } from "./edition";
 import { randomId, signJwt } from "./crypto";
-import { getMonthlyTurnUsage, mintTurnCredentials, recordTurnBytes } from "./turn";
-import { FREE_LIMITS } from "./types";
+import { mintTurnCredentials, recordTurnBytes } from "./turn";
 import type {
   AccessRuleRecord,
   AiAuthorizeResult,
   AiPolicyRule,
   AiSettleInput,
   AlertEventType,
+  BulkNodeAction,
+  BulkNodeFilter,
+  BulkNodeResult,
   ConnectionEventRecord,
   EgressRouteRecord,
   NatType,
@@ -26,11 +27,27 @@ import type {
 } from "./types";
 
 const DEFAULT_KEY_EXPIRY_MS = 180 * 24 * 60 * 60 * 1000;
-const SUB_CACHE_TTL_MS = 30_000;
 const MAX_RELAY_BYTES_PER_SEC = 10 * 1024 * 1024; // 10 MB/s per-direction sanity ceiling on TURN heartbeat deltas
+const RELAY_FLUSH_INTERVAL_MS = 5 * 60_000; // 5 minutes
+const RELAY_FLUSH_BYTES_THRESHOLD = 1 * 1024 * 1024; // 1 MiB
 const TUNNEL_TIMEOUT_MS = 30_000;
 const TUNNEL_WS_CHUNK_BYTES = 256 * 1024; // 256 KiB raw (~341 KiB base64, safely under 1 MiB WS limit)
+const TUNNEL_MAX_REQUEST_BYTES = 10 * 1024 * 1024; // 10 MiB
 const TUNNEL_MAX_RESPONSE_BYTES = 15 * 1024 * 1024; // 15 MiB
+const MAX_TOTAL_TUNNEL_BUFFER_BYTES = 32 * 1024 * 1024; // 32 MiB across all in-flight responses in this DO
+const MAX_CONCURRENT_TUNNELS_NETWORK = 32;
+const MAX_CONCURRENT_TUNNELS_NODE = 16;
+const WS_RATE_WINDOW_MS = 60_000;
+const WS_MAX_MESSAGES_PER_MIN = 180;
+const WS_MAX_BROADCAST_MUTATIONS_PER_MIN = 12;
+const MAX_WS_MESSAGE_BYTES = 512 * 1024; // 512 KiB
+const MAX_CONNECTION_EVENTS_RETENTION_MS = 90 * 86_400_000;
+const MAX_CONNECTION_EVENTS_ROWS = 10_000;
+const EVENTS_PRUNE_EVERY_WRITES = 250;
+const BROADCAST_COALESCE_MS = 200;
+const EMPTY_BYTES = new Uint8Array(0);
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
 
 function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return "";
@@ -93,6 +110,7 @@ type NodeRow = {
   key_expires_at: number | null;
   egress_ip: string | null;
   egress_ip_changed: number;
+  quarantined?: number;
 };
 
 type EgressRouteRow = {
@@ -155,6 +173,7 @@ function rowToNode(row: NodeRow): NodeRecord {
     key_expired: isNodeKeyExpired(row),
     egress_ip: row.egress_ip ?? null,
     egress_ip_changed: row.egress_ip_changed === 1,
+    quarantined: row.quarantined === 1,
   };
 }
 
@@ -253,13 +272,12 @@ function validateScopedEgressCidr(rawCidr: string, meshCidr: string): string {
 
 export class NetworkDO extends DurableObject<Env> {
   private pendingTunnelRequests = new Map<string, PendingTunnelRequest>();
-  private subCache: {
-    ownerUserId: string;
-    status: string;
-    turn_quota_bytes: number;
-    estimated_bytes: number;
-    fetchedAt: number;
-  } | null = null;
+  private pendingTunnelBufferBytes = 0;
+  private wsRateState = new WeakMap<WebSocket, { resetAt: number; count: number; broadcastCount: number }>();
+  private lastBroadcastAt = 0;
+  private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  private broadcastPending = false;
+  private eventsSincePrune = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -307,6 +325,8 @@ export class NetworkDO extends DurableObject<Env> {
         );
 
         CREATE INDEX IF NOT EXISTS idx_events_time ON connection_events(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_events_node_time ON connection_events(node_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_events_peer_time ON connection_events(peer_id, created_at DESC);
 
         CREATE TABLE IF NOT EXISTS meta (
           key TEXT PRIMARY KEY,
@@ -344,12 +364,7 @@ export class NetworkDO extends DurableObject<Env> {
           updated_at INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS ai_rpm_windows (
-          node_id TEXT NOT NULL,
-          minute_bucket INTEGER NOT NULL,
-          count INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (node_id, minute_bucket)
-        );
+        DROP TABLE IF EXISTS ai_rpm_windows;
 
         CREATE TABLE IF NOT EXISTS ai_model_rpm_windows (
           node_id TEXT NOT NULL,
@@ -389,37 +404,12 @@ export class NetworkDO extends DurableObject<Env> {
       } catch {
         // Column already exists on migrated DOs.
       }
+      try {
+        this.ctx.storage.sql.exec("ALTER TABLE nodes ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 0");
+      } catch {
+        // Column already exists on migrated DOs.
+      }
     });
-  }
-
-  private async getOwnerQuotaState(
-    ownerUserId: string,
-    force = false,
-  ): Promise<{ ownerUserId: string; status: string; turn_quota_bytes: number; estimated_bytes: number }> {
-    const now = Date.now();
-    if (
-      !force &&
-      this.subCache &&
-      this.subCache.ownerUserId === ownerUserId &&
-      now - this.subCache.fetchedAt < SUB_CACHE_TTL_MS
-    ) {
-      return this.subCache;
-    }
-    const [sub, usage] = await Promise.all([
-      this.env.DB.prepare("SELECT status, turn_quota_bytes FROM subscriptions WHERE user_id = ?")
-        .bind(ownerUserId)
-        .first<{ status: string; turn_quota_bytes: number }>(),
-      getMonthlyTurnUsage(this.env.DB, ownerUserId),
-    ]);
-    const entry = {
-      ownerUserId,
-      status: sub?.status ?? "active",
-      turn_quota_bytes: sub?.turn_quota_bytes ?? FREE_LIMITS.turn_quota_bytes,
-      estimated_bytes: usage.estimated_bytes,
-      fetchedAt: now,
-    };
-    this.subCache = entry;
-    return entry;
   }
 
   private getMeta(key: string): string | null {
@@ -427,6 +417,28 @@ export class NetworkDO extends DurableObject<Env> {
       .exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key)
       .toArray()[0];
     return row?.value ?? null;
+  }
+
+  private getMetaBatch(keys: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    if (keys.length === 0) return out;
+    const placeholders = keys.map(() => "?").join(",");
+    const rows = this.ctx.storage.sql
+      .exec<{ key: string; value: string }>(
+        `SELECT key, value FROM meta WHERE key IN (${placeholders})`,
+        ...keys,
+      )
+      .toArray();
+    for (const row of rows) {
+      out.set(row.key, row.value);
+    }
+    return out;
+  }
+
+  private deleteMetaKeys(keys: string[]): void {
+    if (keys.length === 0) return;
+    const placeholders = keys.map(() => "?").join(",");
+    this.ctx.storage.sql.exec(`DELETE FROM meta WHERE key IN (${placeholders})`, ...keys);
   }
 
   private setMeta(key: string, value: string): void {
@@ -437,8 +449,59 @@ export class NetworkDO extends DurableObject<Env> {
     );
   }
 
+  private clearNodeTelemetryMeta(nodeId: string): void {
+    this.deleteMetaKeys([`tx:${nodeId}`, `rx:${nodeId}`, `hb_ts:${nodeId}`]);
+  }
+
+  private async flushPendingRelayBytes(): Promise<void> {
+    const meta = this.getMetaBatch([
+      "owner_user_id",
+      "network_id",
+      "pending_relay_tx",
+      "pending_relay_rx",
+      "pending_relay_at",
+      "pending_relay_node_id",
+    ]);
+    const tx = Math.max(0, Math.floor(Number(meta.get("pending_relay_tx") ?? "0")));
+    const rx = Math.max(0, Math.floor(Number(meta.get("pending_relay_rx") ?? "0")));
+    if (tx === 0 && rx === 0) return;
+    const ownerUserId = meta.get("owner_user_id");
+    const networkId = meta.get("network_id");
+    const nodeId = meta.get("pending_relay_node_id") || "__network__";
+    this.deleteMetaKeys([
+      "pending_relay_tx",
+      "pending_relay_rx",
+      "pending_relay_at",
+      "pending_relay_node_id",
+    ]);
+    if (!ownerUserId || !networkId) return;
+    try {
+      await recordTurnBytes(this.env.DB, {
+        owner_user_id: ownerUserId,
+        network_id: networkId,
+        node_id: nodeId,
+        tx_delta: tx,
+        rx_delta: rx,
+      });
+    } catch {
+      // Restore pending counters so the next alarm/flush can retry without losing bytes.
+      const current = this.getMetaBatch(["pending_relay_tx", "pending_relay_rx", "pending_relay_at"]);
+      const curTx = Math.max(0, Math.floor(Number(current.get("pending_relay_tx") ?? "0")));
+      const curRx = Math.max(0, Math.floor(Number(current.get("pending_relay_rx") ?? "0")));
+      this.setMeta("pending_relay_tx", String(curTx + tx));
+      this.setMeta("pending_relay_rx", String(curRx + rx));
+      if (!current.get("pending_relay_at")) {
+        this.setMeta("pending_relay_at", meta.get("pending_relay_at") ?? String(Date.now()));
+      }
+      this.setMeta("pending_relay_node_id", nodeId);
+    }
+  }
+
   private getDnsSuffix(): string {
-    return this.getMeta("dns_suffix") ?? "wirebeam.io";
+    const stored = this.getMeta("dns_suffix");
+    if (stored) return stored;
+    const configured = (this.env as unknown as Record<string, unknown>).DNS_ROOT_DOMAIN;
+    return typeof configured === "string" && configured.trim().length > 0 ? configured.trim() : "wirebeam.io";
   }
 
   private setDnsSuffix(suffix: string): void {
@@ -457,7 +520,7 @@ export class NetworkDO extends DurableObject<Env> {
     return this.getMeta("default_action") === "deny" ? "deny" : "allow";
   }
 
-  private allocateIpv4(cidrPrefix: string): string {
+  private allocateIpv4(cidrPrefix: string, reservedIps?: Set<string>): string {
     const [baseIpRaw, maskRaw] = cidrPrefix.split("/");
     const baseIp = baseIpRaw || "10.13.0.0";
     const maskBits = Number(maskRaw ?? 16);
@@ -473,6 +536,9 @@ export class NetworkDO extends DurableObject<Env> {
         .toArray()
         .map((r) => r.ipv4_cidr.split("/")[0]!),
     );
+    if (reservedIps) {
+      for (const ip of reservedIps) used.add(ip);
+    }
 
     for (let ip = start; ip < end; ip++) {
       const candidate = intToIpv4(ip);
@@ -492,6 +558,11 @@ export class NetworkDO extends DurableObject<Env> {
       JSON.stringify(detail),
       Date.now(),
     );
+    this.eventsSincePrune += 1;
+    if (this.eventsSincePrune >= EVENTS_PRUNE_EVERY_WRITES) {
+      this.eventsSincePrune = 0;
+      void this.pruneConnectionEvents(Date.now() - MAX_CONNECTION_EVENTS_RETENTION_MS);
+    }
   }
 
   private makeEnvelope<T>(type: string, payload: T): string {
@@ -513,68 +584,198 @@ export class NetworkDO extends DurableObject<Env> {
     );
   }
 
-  private buildPeerMapForNode(node: NodeRow, allNodes: NodeRow[]): PeerMapPayload {
-    const networkName = this.getMeta("network_name") ?? "";
-    const dnsSuffix = this.getDnsSuffix();
-    const magicDnsEnabled = this.getMagicDnsEnabled();
-    const meshAiEnabled = this.getMeshAiEnabledMeta();
-    const selfTags = safeParseStringArray(node.tags_json);
-    const now = Date.now();
-    const expired = isNodeKeyExpired(node, now);
-    const keyExpiresAt = node.key_expires_at ?? null;
+  private getQuarantineAdminTag(): string {
+    const raw = (this.getMeta("quarantine_admin_tag") ?? "admin").trim();
+    return raw.length > 0 ? raw : "admin";
+  }
+
+  async setFleetPolicyMeta(
+    policy:
+      | string
+      | {
+          quarantine_admin_tag: string;
+          stale_prune_days?: number | null;
+          ephemeral_prune_minutes?: number | null;
+        },
+  ): Promise<void> {
+    if (typeof policy === "string") {
+      this.setMeta("quarantine_admin_tag", policy.trim() || "admin");
+    } else {
+      this.setMeta("quarantine_admin_tag", policy.quarantine_admin_tag.trim() || "admin");
+      if (policy.stale_prune_days !== undefined) {
+        this.setMeta("stale_prune_days", policy.stale_prune_days === null ? "" : String(policy.stale_prune_days));
+      }
+      if (policy.ephemeral_prune_minutes !== undefined) {
+        this.setMeta(
+          "ephemeral_prune_minutes",
+          policy.ephemeral_prune_minutes === null ? "" : String(policy.ephemeral_prune_minutes),
+        );
+      }
+    }
+    this.broadcastPeerMap();
+  }
+
+  async pruneStaleNodesNow(now = Date.now()): Promise<{ pruned_ids: string[] }> {
+    const staleDaysRaw = Number(this.getMeta("stale_prune_days") ?? "");
+    const ephMinsRaw = Number(this.getMeta("ephemeral_prune_minutes") ?? "");
+    const hasStale = Number.isFinite(staleDaysRaw) && staleDaysRaw > 0;
+    const hasEph = Number.isFinite(ephMinsRaw) && ephMinsRaw > 0;
+    if (!hasStale && !hasEph) return { pruned_ids: [] };
+
+    const allOffline = this.ctx.storage.sql
+      .exec<{ id: string; ephemeral: number; last_seen: number }>(
+        "SELECT id, ephemeral, last_seen FROM nodes WHERE online = 0",
+      )
+      .toArray();
+    const staleCutoff = hasStale ? now - staleDaysRaw * 86_400_000 : -1;
+    const ephCutoff = hasEph ? now - ephMinsRaw * 60_000 : -1;
+
+    const toPrune = allOffline.filter((r) => {
+      if (this.ctx.getWebSockets(r.id).length > 0) return false;
+      if (hasEph && r.ephemeral === 1 && r.last_seen <= ephCutoff) return true;
+      if (hasStale && r.last_seen <= staleCutoff) return true;
+      return false;
+    });
+    if (toPrune.length === 0) return { pruned_ids: [] };
+
+    const prunedIds = toPrune.map((r) => r.id);
+    this.ctx.storage.transactionSync(() => {
+      for (const id of prunedIds) {
+        this.ctx.storage.sql.exec("DELETE FROM egress_routes WHERE exit_node_id = ?", id);
+        this.ctx.storage.sql.exec("DELETE FROM nodes WHERE id = ?", id);
+      }
+    });
+    for (const id of prunedIds) {
+      this.clearNodeTelemetryMeta(id);
+    }
+    this.broadcastPeerMap();
+    return { pruned_ids: prunedIds };
+  }
+
+  private getBroadcastContext(now = Date.now()): {
+    networkName: string;
+    dnsSuffix: string;
+    magicDnsEnabled: boolean;
+    meshAiEnabled: boolean;
+    quarantineAdminTag: string;
+    egressRoutes: EgressRouteRecord[];
+    now: number;
+  } {
+    const meta = this.getMetaBatch([
+      "network_name",
+      "dns_suffix",
+      "magic_dns_enabled",
+      "mesh_ai_enabled",
+      "quarantine_admin_tag",
+    ]);
+    const configuredRoot = (this.env as unknown as Record<string, unknown>).DNS_ROOT_DOMAIN;
+    const defaultSuffix =
+      typeof configuredRoot === "string" && configuredRoot.trim().length > 0
+        ? configuredRoot.trim()
+        : "wirebeam.io";
+    const egressRoutes = this.ctx.storage.sql
+      .exec<EgressRouteRow>("SELECT * FROM egress_routes WHERE enabled = 1 ORDER BY created_at ASC")
+      .toArray()
+      .map(rowToEgressRoute);
+    const rawQTag = (meta.get("quarantine_admin_tag") ?? "admin").trim();
+    return {
+      networkName: meta.get("network_name") ?? "",
+      dnsSuffix: meta.get("dns_suffix") || defaultSuffix,
+      magicDnsEnabled: (meta.get("magic_dns_enabled") ?? "1") === "1",
+      meshAiEnabled: meta.get("mesh_ai_enabled") === "1",
+      quarantineAdminTag: rawQTag.length > 0 ? rawQTag : "admin",
+      egressRoutes,
+      now,
+    };
+  }
+
+  private buildPeerMapFromPrepared(
+    node: {
+      row: NodeRow;
+      tags: string[];
+      expired: boolean;
+      snapshot: PeerSnapshot | null;
+    },
+    activeSnapshots: PeerSnapshot[],
+    activeExitIds: Set<string>,
+    ctx: {
+      networkName: string;
+      dnsSuffix: string;
+      magicDnsEnabled: boolean;
+      meshAiEnabled: boolean;
+      quarantineAdminTag: string;
+      egressRoutes: EgressRouteRecord[];
+    },
+  ): PeerMapPayload {
+    const keyExpiresAt = node.row.key_expires_at ?? null;
+    const selfQuarantined = node.row.quarantined === 1;
     // Unapproved or key-expired nodes receive an empty peer list and never see active peers.
-    if (node.approved !== 1 || expired) {
+    if (node.row.approved !== 1 || node.expired) {
       return {
-        self_ipv4: node.ipv4_cidr,
-        self_tags: selfTags,
-        self_is_exit_node: node.is_exit_node === 1,
-        network_name: networkName,
-        dns_suffix: dnsSuffix,
-        magic_dns_enabled: magicDnsEnabled,
+        self_name: node.row.name,
+        self_ipv4: node.row.ipv4_cidr,
+        self_tags: node.tags,
+        self_is_exit_node: node.row.is_exit_node === 1,
+        self_quarantined: selfQuarantined,
+        network_name: ctx.networkName,
+        dns_suffix: ctx.dnsSuffix,
+        magic_dns_enabled: ctx.magicDnsEnabled,
         mesh_ai_enabled: false,
-        approved: node.approved === 1,
+        approved: node.row.approved === 1,
         key_expires_at: keyExpiresAt,
-        key_expired: expired,
+        key_expired: node.expired,
         peers: [],
       };
     }
 
-    const peers: PeerSnapshot[] = allNodes
-      .filter((other) => other.id !== node.id && other.approved === 1 && !isNodeKeyExpired(other, now))
-      .map((other) => ({
-        id: other.id,
-        name: other.name,
-        wg_public_key: other.wg_public_key,
-        ipv4_cidr: other.ipv4_cidr,
-        tags: safeParseStringArray(other.tags_json),
-        endpoints: safeParseStringArray(other.endpoints_json),
-        nat_type: normalizeNatType(other.nat_type),
-        online: other.online === 1,
+    const qAdminTag = ctx.quarantineAdminTag || "admin";
+    if (selfQuarantined) {
+      // Quarantined nodes can only communicate with non-quarantined peers holding the admin tag.
+      const adminPeers = activeSnapshots.filter(
+        (p) => p.id !== node.row.id && !p.quarantined && p.tags.includes(qAdminTag),
+      );
+      return {
+        self_name: node.row.name,
+        self_ipv4: node.row.ipv4_cidr,
+        self_tags: node.tags,
+        self_is_exit_node: false,
+        self_quarantined: true,
+        network_name: ctx.networkName,
+        dns_suffix: ctx.dnsSuffix,
+        magic_dns_enabled: ctx.magicDnsEnabled,
+        mesh_ai_enabled: false,
         approved: true,
-        is_exit_node: other.is_exit_node === 1,
-        egress_ip: other.egress_ip ?? null,
-      }));
+        key_expires_at: keyExpiresAt,
+        key_expired: false,
+        peers: adminPeers,
+        egress_routes: [],
+      };
+    }
 
-    const validExitIds = new Set(peers.filter((p) => p.is_exit_node).map((p) => p.id));
-    const egressRoutes = this.ctx.storage.sql
-      .exec<EgressRouteRow>("SELECT * FROM egress_routes WHERE enabled = 1 ORDER BY created_at ASC")
-      .toArray()
-      .filter(
-        (r) =>
-          r.exit_node_id !== node.id &&
-          validExitIds.has(r.exit_node_id) &&
-          (r.src_tag === "*" || selfTags.includes(r.src_tag)),
-      )
-      .map(rowToEgressRoute);
+    const isQuarantineAdmin = node.tags.includes(qAdminTag);
+    const peers = activeSnapshots.filter(
+      (p) => p.id !== node.row.id && (!p.quarantined || isQuarantineAdmin),
+    );
+    const egressRoutes =
+      ctx.egressRoutes.length > 0 && activeExitIds.size > 0
+        ? ctx.egressRoutes.filter(
+            (r) =>
+              r.exit_node_id !== node.row.id &&
+              activeExitIds.has(r.exit_node_id) &&
+              (r.src_tag === "*" || node.tags.includes(r.src_tag)),
+          )
+        : [];
 
     return {
-      self_ipv4: node.ipv4_cidr,
-      self_tags: selfTags,
-      self_is_exit_node: node.is_exit_node === 1,
-      network_name: networkName,
-      dns_suffix: dnsSuffix,
-      magic_dns_enabled: magicDnsEnabled,
-      mesh_ai_enabled: meshAiEnabled,
+      self_name: node.row.name,
+      self_ipv4: node.row.ipv4_cidr,
+      self_tags: node.tags,
+      self_is_exit_node: node.row.is_exit_node === 1,
+      self_quarantined: false,
+      network_name: ctx.networkName,
+      dns_suffix: ctx.dnsSuffix,
+      magic_dns_enabled: ctx.magicDnsEnabled,
+      mesh_ai_enabled: ctx.meshAiEnabled,
       approved: true,
       key_expires_at: keyExpiresAt,
       key_expired: false,
@@ -603,26 +804,147 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   private sendPeerMap(ws: WebSocket, nodeId: string, allNodes?: NodeRow[]): void {
+    const now = Date.now();
     const nodes =
       allNodes ??
       this.ctx.storage.sql.exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC").toArray();
-    const self = nodes.find((n) => n.id === nodeId);
+    const ctx = this.getBroadcastContext(now);
+    const prepared = nodes.map((row) => {
+      const tags = safeParseStringArray(row.tags_json);
+      const expired = isNodeKeyExpired(row, now);
+      const snapshot: PeerSnapshot | null =
+        row.approved === 1 && !expired
+          ? {
+              id: row.id,
+              name: row.name,
+              wg_public_key: row.wg_public_key,
+              ipv4_cidr: row.ipv4_cidr,
+              tags,
+              endpoints: safeParseStringArray(row.endpoints_json),
+              nat_type: normalizeNatType(row.nat_type),
+              online: row.online === 1,
+              approved: true,
+              is_exit_node: row.is_exit_node === 1,
+              egress_ip: row.egress_ip ?? null,
+              quarantined: row.quarantined === 1,
+            }
+          : null;
+      return { row, tags, expired, snapshot };
+    });
+    const self = prepared.find((p) => p.row.id === nodeId);
     if (!self) return;
+    const activeSnapshots = prepared.map((p) => p.snapshot).filter((s): s is PeerSnapshot => s !== null);
+    const activeExitIds = new Set(
+      activeSnapshots.filter((p) => p.is_exit_node && !p.quarantined).map((p) => p.id),
+    );
     try {
-      ws.send(this.makeEnvelope("mesh.peer_map", this.buildPeerMapForNode(self, nodes)));
+      ws.send(
+        this.makeEnvelope(
+          "mesh.peer_map",
+          this.buildPeerMapFromPrepared(self, activeSnapshots, activeExitIds, ctx),
+        ),
+      );
     } catch {
       // Socket may already be closing.
     }
   }
 
+  private scheduleBroadcastPeerMap(): void {
+    const now = Date.now();
+    const elapsed = now - this.lastBroadcastAt;
+    if (elapsed >= BROADCAST_COALESCE_MS) {
+      this.broadcastPeerMap();
+      return;
+    }
+    this.broadcastPending = true;
+    if (this.broadcastTimer === null) {
+      const delay = Math.max(10, BROADCAST_COALESCE_MS - elapsed);
+      this.broadcastTimer = setTimeout(() => {
+        this.broadcastTimer = null;
+        if (this.broadcastPending) {
+          this.broadcastPending = false;
+          this.broadcastPeerMap();
+        }
+      }, delay);
+    }
+  }
+
   private broadcastPeerMap(): void {
-    const nodes = this.ctx.storage.sql.exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC").toArray();
-    const viewerMsg = this.makeEnvelope("dashboard.nodes", { nodes: nodes.map(rowToNode) });
+    if (this.broadcastTimer !== null) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
+    }
+    this.broadcastPending = false;
+    const now = Date.now();
+    this.lastBroadcastAt = now;
+
     const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) return;
+
+    const nodes = this.ctx.storage.sql.exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC").toArray();
+    // 5.0: Pre-load egress_routes and meta ONCE, pre-parse node JSON ONCE per broadcast pass.
+    const ctx = this.getBroadcastContext(now);
+    const prepared = nodes.map((row) => {
+      const tags = safeParseStringArray(row.tags_json);
+      const endpoints = safeParseStringArray(row.endpoints_json);
+      const nat_type = normalizeNatType(row.nat_type);
+      const expired = isNodeKeyExpired(row, now);
+      const snapshot: PeerSnapshot | null =
+        row.approved === 1 && !expired
+          ? {
+              id: row.id,
+              name: row.name,
+              wg_public_key: row.wg_public_key,
+              ipv4_cidr: row.ipv4_cidr,
+              tags,
+              endpoints,
+              nat_type,
+              online: row.online === 1,
+              approved: true,
+              is_exit_node: row.is_exit_node === 1,
+              egress_ip: row.egress_ip ?? null,
+              quarantined: row.quarantined === 1,
+            }
+          : null;
+      return { row, tags, endpoints, nat_type, expired, snapshot };
+    });
+
+    const preparedById = new Map(prepared.map((p) => [p.row.id, p]));
+    const activeSnapshots = prepared.map((p) => p.snapshot).filter((s): s is PeerSnapshot => s !== null);
+    const activeExitIds = new Set(
+      activeSnapshots.filter((p) => p.is_exit_node && !p.quarantined).map((p) => p.id),
+    );
+
+    let viewerMsg: string | null = null;
     for (const ws of sockets) {
-      const [tag] = this.ctx.getTags(ws);
-      if (!tag) continue;
-      if (tag === "viewer") {
+      const tags = this.ctx.getTags(ws);
+      if (tags.includes("viewer")) {
+        if (viewerMsg === null) {
+          viewerMsg = this.makeEnvelope("dashboard.nodes", {
+            nodes: prepared.map((p) => ({
+              id: p.row.id,
+              user_id: p.row.user_id,
+              name: p.row.name,
+              wg_public_key: p.row.wg_public_key,
+              ipv4_cidr: p.row.ipv4_cidr,
+              tags: p.tags,
+              endpoints: p.endpoints,
+              nat_type: p.nat_type,
+              online: p.row.online === 1,
+              last_seen: p.row.last_seen,
+              approved: p.row.approved === 1,
+              is_exit_node: p.row.is_exit_node === 1,
+              ephemeral: p.row.ephemeral === 1,
+              client_version: p.row.client_version,
+              os: p.row.os,
+              key_expires_at: p.row.key_expires_at ?? null,
+              key_expired: p.expired,
+              egress_ip: p.row.egress_ip ?? null,
+              egress_ip_changed: p.row.egress_ip_changed === 1,
+              quarantined: p.row.quarantined === 1,
+            })),
+          });
+        }
         try {
           ws.send(viewerMsg);
         } catch {
@@ -630,15 +952,44 @@ export class NetworkDO extends DurableObject<Env> {
         }
         continue;
       }
-      this.sendPeerMap(ws, tag, nodes);
+      const tag = tags[0];
+      if (!tag) continue;
+      const self = preparedById.get(tag);
+      if (!self) continue;
+      try {
+        ws.send(
+          this.makeEnvelope(
+            "mesh.peer_map",
+            this.buildPeerMapFromPrepared(self, activeSnapshots, activeExitIds, ctx),
+          ),
+        );
+      } catch {
+        // Socket may already be closing.
+      }
+    }
+  }
+
+  private broadcastDashboardNodes(): void {
+    const viewers = this.ctx.getWebSockets("viewer");
+    if (viewers.length === 0) return;
+    const nodes = this.ctx.storage.sql
+      .exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC")
+      .toArray()
+      .map(rowToNode);
+    const viewerMsg = this.makeEnvelope("dashboard.nodes", { nodes });
+    for (const ws of viewers) {
+      try {
+        ws.send(viewerMsg);
+      } catch {
+        // Ignore closed viewer sockets.
+      }
     }
   }
 
   private broadcastRulesSync(): void {
     const msg = this.makeEnvelope("mesh.rules_sync", this.buildRulesPayload());
     for (const ws of this.ctx.getWebSockets()) {
-      const [tag] = this.ctx.getTags(ws);
-      if (tag === "viewer") continue;
+      if (this.ctx.getTags(ws).includes("viewer")) continue;
       try {
         ws.send(msg);
       } catch {
@@ -655,9 +1006,11 @@ export class NetworkDO extends DurableObject<Env> {
     }
 
     if (request.headers.get("x-wirebeam-viewer") === "1") {
+      const viewerUserId = request.headers.get("x-wirebeam-viewer-user-id")?.trim() || "";
+      const tags = viewerUserId ? ["viewer", `viewer:${viewerUserId}`] : ["viewer"];
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-      this.ctx.acceptWebSocket(server, ["viewer"]);
+      this.ctx.acceptWebSocket(server, tags);
       try {
         server.send(this.makeEnvelope("dashboard.nodes", { nodes: await this.listNodes() }));
       } catch {
@@ -725,14 +1078,45 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const [nodeId] = this.ctx.getTags(ws);
-    if (nodeId === "viewer") return;
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes("viewer")) return;
+    const nodeId = tags[0];
     if (!nodeId) {
       ws.close(1008, "Missing node tag");
       return;
     }
 
-    const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
+    const now = Date.now();
+    // 0.19: Per-socket message throttling to prevent CPU/fan-out amplification.
+    let rate = this.wsRateState.get(ws);
+    if (!rate || now >= rate.resetAt) {
+      rate = { resetAt: now + WS_RATE_WINDOW_MS, count: 0, broadcastCount: 0 };
+      this.wsRateState.set(ws, rate);
+    }
+    rate.count += 1;
+    if (rate.count > WS_MAX_MESSAGES_PER_MIN) {
+      ws.send(this.makeEnvelope("error", { message: "Rate limit exceeded." }));
+      return;
+    }
+
+    // 5.21: Enforce explicit max WebSocket message byte size (512 KiB) before JSON parsing.
+    let raw: string;
+    if (typeof message === "string") {
+      if (
+        message.length > MAX_WS_MESSAGE_BYTES ||
+        (message.length > MAX_WS_MESSAGE_BYTES / 3 && utf8Encoder.encode(message).byteLength > MAX_WS_MESSAGE_BYTES)
+      ) {
+        ws.send(this.makeEnvelope("error", { message: "Message exceeds 512 KiB limit." }));
+        return;
+      }
+      raw = message;
+    } else {
+      if (message.byteLength > MAX_WS_MESSAGE_BYTES) {
+        ws.send(this.makeEnvelope("error", { message: "Message exceeds 512 KiB limit." }));
+        return;
+      }
+      raw = utf8Decoder.decode(message);
+    }
     let envelope: WsEnvelope<Record<string, unknown>>;
     try {
       envelope = JSON.parse(raw) as WsEnvelope<Record<string, unknown>>;
@@ -744,7 +1128,6 @@ export class NetworkDO extends DurableObject<Env> {
       return;
     }
 
-    const now = Date.now();
     const payload = (envelope.payload ?? {}) as Record<string, unknown>;
 
     switch (envelope.type) {
@@ -773,13 +1156,23 @@ export class NetworkDO extends DurableObject<Env> {
         );
         this.logEvent(nodeId, "join", { os, client_version: clientVersion });
 
-        // Send initial rules sync to this node and broadcast updated peer map to everyone.
+        // Send initial rules sync to this node.
         ws.send(this.makeEnvelope("mesh.rules_sync", this.buildRulesPayload()));
-        this.broadcastPeerMap();
+        if (existing.approved === 1 && !isNodeKeyExpired(existing, now)) {
+          rate.broadcastCount += 1;
+          if (rate.broadcastCount <= WS_MAX_BROADCAST_MUTATIONS_PER_MIN) {
+            this.broadcastPeerMap();
+          }
+        } else {
+          this.sendPeerMap(ws, nodeId);
+          this.broadcastDashboardNodes();
+        }
         return;
       }
 
       case "node.endpoint_update": {
+        const existing = this.getNodeRow(nodeId);
+        if (!existing) return;
         const endpointRe = /^(relay:)?(\[[0-9a-fA-F:]+\]|[0-9.]+):[0-9]{1,5}$/;
         const endpoints = Array.isArray(payload.endpoints)
           ? payload.endpoints
@@ -787,14 +1180,32 @@ export class NetworkDO extends DurableObject<Env> {
               .slice(0, 16)
           : [];
         const natType = normalizeNatType(payload.nat_type);
-        this.ctx.storage.sql.exec(
-          "UPDATE nodes SET endpoints_json = ?, nat_type = ?, online = 1, last_seen = ? WHERE id = ?",
-          JSON.stringify(endpoints),
-          natType,
-          now,
-          nodeId,
-        );
-        this.broadcastPeerMap();
+        const nextEndpointsJson = JSON.stringify(endpoints);
+        const changed =
+          nextEndpointsJson !== existing.endpoints_json ||
+          natType !== normalizeNatType(existing.nat_type);
+        if (changed) {
+          this.ctx.storage.sql.exec(
+            "UPDATE nodes SET endpoints_json = ?, nat_type = ?, online = 1, last_seen = ? WHERE id = ?",
+            nextEndpointsJson,
+            natType,
+            now,
+            nodeId,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            "UPDATE nodes SET online = 1, last_seen = ? WHERE id = ?",
+            now,
+            nodeId,
+          );
+        }
+        // 0.19 / 5.0: Skip fan-out when endpoints/nat_type are unchanged, unapproved, expired, or flooding.
+        if (changed && existing.approved === 1 && !isNodeKeyExpired(existing, now)) {
+          rate.broadcastCount += 1;
+          if (rate.broadcastCount <= WS_MAX_BROADCAST_MUTATIONS_PER_MIN) {
+            this.scheduleBroadcastPeerMap();
+          }
+        }
         return;
       }
 
@@ -817,11 +1228,22 @@ export class NetworkDO extends DurableObject<Env> {
 
         const txBytes = typeof payload.tx_bytes === "number" && Number.isFinite(payload.tx_bytes) ? Math.max(0, Math.floor(payload.tx_bytes)) : 0;
         const rxBytes = typeof payload.rx_bytes === "number" && Number.isFinite(payload.rx_bytes) ? Math.max(0, Math.floor(payload.rx_bytes)) : 0;
-        // QC-06: Flush final relay byte deltas whenever counters advance even if activeRelays === 0.
+        // QC-06 / 5.12: Batch relay byte deltas in meta and fetch all heartbeat meta keys in one query.
         if (txBytes > 0 || rxBytes > 0) {
-          const prevTx = Number(this.getMeta(`tx:${nodeId}`) ?? "0");
-          const prevRx = Number(this.getMeta(`rx:${nodeId}`) ?? "0");
-          const prevTs = Number(this.getMeta(`hb_ts:${nodeId}`) ?? "0");
+          const meta = this.getMetaBatch([
+            "owner_user_id",
+            "network_id",
+            `tx:${nodeId}`,
+            `rx:${nodeId}`,
+            `hb_ts:${nodeId}`,
+            "pending_relay_tx",
+            "pending_relay_rx",
+            "pending_relay_at",
+            "pending_relay_node_id",
+          ]);
+          const prevTx = Number(meta.get(`tx:${nodeId}`) ?? "0");
+          const prevRx = Number(meta.get(`rx:${nodeId}`) ?? "0");
+          const prevTs = Number(meta.get(`hb_ts:${nodeId}`) ?? "0");
           const elapsedSec = Math.max(1, Math.min(300, prevTs > 0 ? (now - prevTs) / 1000 : 60));
           const maxDelta = Math.floor(MAX_RELAY_BYTES_PER_SEC * elapsedSec);
           const rawTxDelta = txBytes >= prevTx ? txBytes - prevTx : txBytes;
@@ -834,16 +1256,26 @@ export class NetworkDO extends DurableObject<Env> {
           this.setMeta(`tx:${nodeId}`, String(nextStoredTx));
           this.setMeta(`rx:${nodeId}`, String(nextStoredRx));
           this.setMeta(`hb_ts:${nodeId}`, String(now));
-          const ownerUserId = this.getMeta("owner_user_id");
-          const networkId = this.getMeta("network_id");
+          const ownerUserId = meta.get("owner_user_id");
+          const networkId = meta.get("network_id");
           if (ownerUserId && networkId && (txDelta > 0 || rxDelta > 0)) {
-            await recordTurnBytes(this.env.DB, {
-              owner_user_id: ownerUserId,
-              network_id: networkId,
-              node_id: nodeId,
-              tx_delta: txDelta,
-              rx_delta: rxDelta,
-            });
+            const pendingTx = Math.max(0, Math.floor(Number(meta.get("pending_relay_tx") ?? "0"))) + txDelta;
+            const pendingRx = Math.max(0, Math.floor(Number(meta.get("pending_relay_rx") ?? "0"))) + rxDelta;
+            const pendingAt = Number(meta.get("pending_relay_at") ?? "0") || now;
+            const existingNodeTag = meta.get("pending_relay_node_id");
+            const nextNodeTag = !existingNodeTag || existingNodeTag === nodeId ? nodeId : "__network__";
+            this.setMeta("pending_relay_tx", String(pendingTx));
+            this.setMeta("pending_relay_rx", String(pendingRx));
+            this.setMeta("pending_relay_at", String(pendingAt));
+            this.setMeta("pending_relay_node_id", nextNodeTag);
+            if (
+              pendingTx + pendingRx >= RELAY_FLUSH_BYTES_THRESHOLD ||
+              now - pendingAt >= RELAY_FLUSH_INTERVAL_MS
+            ) {
+              await this.flushPendingRelayBytes();
+            } else {
+              await this.scheduleNextAlarm(pendingAt + RELAY_FLUSH_INTERVAL_MS);
+            }
           }
         }
         const hbNode = this.getNodeRow(nodeId);
@@ -866,9 +1298,13 @@ export class NetworkDO extends DurableObject<Env> {
           return;
         }
         if (isNodeKeyExpired(node, now)) {
+          const msg = "Device key expired. Renew or disable key expiry in the Wirebeam dashboard.";
           ws.send(
-            this.makeEnvelope("error", {
-              message: "Device key expired. Renew or disable key expiry in the Wirebeam dashboard.",
+            this.makeEnvelope("turn.creds_response", {
+              ok: false,
+              code: "key_expired",
+              error: msg,
+              message: msg,
             }),
           );
           return;
@@ -1003,17 +1439,30 @@ export class NetworkDO extends DurableObject<Env> {
         const pending = this.pendingTunnelRequests.get(reqId);
         if (!pending || pending.nodeId !== nodeId) return;
         const dataB64 = typeof payload.data_b64 === "string" ? payload.data_b64 : "";
+        // 0.12: Pre-check base64 string length before decoding to prevent DO OOM spikes.
+        const remainingAllowedBytes = TUNNEL_MAX_RESPONSE_BYTES - pending.totalBytes;
+        const maxAllowedB64Len = Math.ceil((Math.max(0, remainingAllowedBytes) * 4) / 3) + 4;
+        if (dataB64.length > maxAllowedB64Len) {
+          this.settlePendingTunnel(reqId, {
+            ok: false,
+            status: 502,
+            headers: [],
+            body: EMPTY_BYTES,
+            bytes_tx: pending.bytesTx,
+            bytes_rx: pending.totalBytes,
+            error: "Response exceeded 15 MB tunnel limit.",
+          });
+          return;
+        }
         let chunk: Uint8Array;
         try {
           chunk = base64ToBytes(dataB64);
         } catch {
-          clearTimeout(pending.timer);
-          this.pendingTunnelRequests.delete(reqId);
-          pending.resolve({
+          this.settlePendingTunnel(reqId, {
             ok: false,
             status: 502,
             headers: [],
-            body_b64: "",
+            body: EMPTY_BYTES,
             bytes_tx: pending.bytesTx,
             bytes_rx: pending.totalBytes,
             error: "Invalid base64 chunk from tunnel device.",
@@ -1021,37 +1470,53 @@ export class NetworkDO extends DurableObject<Env> {
           return;
         }
         if (pending.totalBytes + chunk.byteLength > TUNNEL_MAX_RESPONSE_BYTES) {
-          clearTimeout(pending.timer);
-          this.pendingTunnelRequests.delete(reqId);
-          pending.resolve({
+          this.settlePendingTunnel(reqId, {
             ok: false,
             status: 502,
             headers: [],
-            body_b64: "",
+            body: EMPTY_BYTES,
             bytes_tx: pending.bytesTx,
             bytes_rx: pending.totalBytes,
             error: "Response exceeded 15 MB tunnel limit.",
           });
           return;
         }
+        if (this.pendingTunnelBufferBytes + chunk.byteLength > MAX_TOTAL_TUNNEL_BUFFER_BYTES) {
+          this.settlePendingTunnel(reqId, {
+            ok: false,
+            status: 503,
+            headers: [],
+            body: EMPTY_BYTES,
+            bytes_tx: pending.bytesTx,
+            bytes_rx: pending.totalBytes,
+            error: "Tunnel buffer saturated; please retry.",
+          });
+          return;
+        }
         if (chunk.byteLength > 0) {
           pending.chunks.push(chunk);
           pending.totalBytes += chunk.byteLength;
+          this.pendingTunnelBufferBytes += chunk.byteLength;
         }
         if (payload.done === true) {
-          clearTimeout(pending.timer);
-          this.pendingTunnelRequests.delete(reqId);
-          const merged = new Uint8Array(pending.totalBytes);
-          let offset = 0;
-          for (const c of pending.chunks) {
-            merged.set(c, offset);
-            offset += c.byteLength;
+          let body: Uint8Array;
+          if (pending.totalBytes === 0) {
+            body = EMPTY_BYTES;
+          } else if (pending.chunks.length === 1) {
+            body = pending.chunks[0]!;
+          } else {
+            body = new Uint8Array(pending.totalBytes);
+            let offset = 0;
+            for (const c of pending.chunks) {
+              body.set(c, offset);
+              offset += c.byteLength;
+            }
           }
-          pending.resolve({
+          this.settlePendingTunnel(reqId, {
             ok: true,
             status: pending.status,
             headers: pending.headers,
-            body_b64: bytesToBase64(merged),
+            body,
             bytes_tx: pending.bytesTx,
             bytes_rx: pending.totalBytes,
           });
@@ -1063,18 +1528,16 @@ export class NetworkDO extends DurableObject<Env> {
         const reqId = typeof payload.req_id === "string" ? payload.req_id : "";
         const pending = this.pendingTunnelRequests.get(reqId);
         if (!pending || pending.nodeId !== nodeId) return;
-        clearTimeout(pending.timer);
-        this.pendingTunnelRequests.delete(reqId);
         const rawStatus = Number(payload.status);
         const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 502;
         const message = typeof payload.message === "string" && payload.message.length > 0
           ? payload.message.slice(0, 256)
           : "Upstream tunnel error.";
-        pending.resolve({
+        this.settlePendingTunnel(reqId, {
           ok: false,
           status,
           headers: [],
-          body_b64: "",
+          body: EMPTY_BYTES,
           bytes_tx: pending.bytesTx,
           bytes_rx: 0,
           error: message,
@@ -1087,9 +1550,21 @@ export class NetworkDO extends DurableObject<Env> {
     }
   }
 
-  private handleDisconnect(ws: WebSocket): void {
-    const [nodeId] = this.ctx.getTags(ws);
-    if (!nodeId || nodeId === "viewer") return;
+  private settlePendingTunnel(reqId: string, result: TunnelHttpProxyResult): void {
+    const pending = this.pendingTunnelRequests.get(reqId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingTunnelRequests.delete(reqId);
+    this.pendingTunnelBufferBytes = Math.max(0, this.pendingTunnelBufferBytes - pending.totalBytes);
+    pending.resolve(result);
+  }
+
+  private async handleDisconnect(ws: WebSocket): Promise<void> {
+    this.wsRateState.delete(ws);
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes("viewer")) return;
+    const nodeId = tags[0];
+    if (!nodeId) return;
 
     // Only mark offline if no other active socket remains for the same node.
     const remaining = this.ctx.getWebSockets(nodeId).filter((s) => s !== ws);
@@ -1098,13 +1573,11 @@ export class NetworkDO extends DurableObject<Env> {
     // Fail any in-flight tunnel requests targeting the disconnected node.
     for (const [reqId, pending] of this.pendingTunnelRequests.entries()) {
       if (pending.nodeId === nodeId) {
-        clearTimeout(pending.timer);
-        this.pendingTunnelRequests.delete(reqId);
-        pending.resolve({
+        this.settlePendingTunnel(reqId, {
           ok: false,
           status: 502,
           headers: [],
-          body_b64: "",
+          body: EMPTY_BYTES,
           bytes_tx: pending.bytesTx,
           bytes_rx: pending.totalBytes,
           error: "Target device disconnected during request.",
@@ -1112,12 +1585,16 @@ export class NetworkDO extends DurableObject<Env> {
       }
     }
 
+    // 5.12: Flush any pending heartbeat relay byte deltas on disconnect.
+    await this.flushPendingRelayBytes();
+
     const existing = this.getNodeRow(nodeId);
     if (!existing) return;
 
     this.logEvent(nodeId, "leave", { ephemeral: existing.ephemeral === 1 });
     if (existing.ephemeral === 1) {
       this.ctx.storage.sql.exec("DELETE FROM nodes WHERE id = ?", nodeId);
+      this.clearNodeTelemetryMeta(nodeId);
     } else {
       this.ctx.storage.sql.exec(
         "UPDATE nodes SET online = 0, last_seen = ? WHERE id = ?",
@@ -1129,7 +1606,7 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    this.handleDisconnect(ws);
+    await this.handleDisconnect(ws);
     try {
       ws.close(code, reason);
     } catch {
@@ -1138,7 +1615,7 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    this.handleDisconnect(ws);
+    await this.handleDisconnect(ws);
   }
 
   // ---- RPC Methods (called by Worker) ----
@@ -1150,18 +1627,18 @@ export class NetworkDO extends DurableObject<Env> {
     return Number(row.count);
   }
 
-  async listNodes(): Promise<NodeRecord[]> {
-    return this.ctx.storage.sql
-      .exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC")
-      .toArray()
-      .map(rowToNode);
+  async getNode(nodeId: string): Promise<NodeRecord | null> {
+    const row = this.getNodeRow(nodeId);
+    return row ? rowToNode(row) : null;
   }
 
-  async hasPublicKey(wgPublicKey: string): Promise<boolean> {
-    const row = this.ctx.storage.sql
-      .exec<{ present: number }>("SELECT 1 AS present FROM nodes WHERE wg_public_key = ? LIMIT 1", wgPublicKey)
-      .toArray()[0];
-    return Boolean(row);
+  async listNodes(opts?: { limit?: number; offset?: number }): Promise<NodeRecord[]> {
+    const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 1000)));
+    const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+    return this.ctx.storage.sql
+      .exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC LIMIT ? OFFSET ?", limit, offset)
+      .toArray()
+      .map(rowToNode);
   }
 
   async getNodeByPublicKey(wgPublicKey: string): Promise<NodeRecord | null> {
@@ -1217,24 +1694,35 @@ export class NetworkDO extends DurableObject<Env> {
     };
   }
 
-  private async scheduleNextExpiryAlarm(): Promise<void> {
+  private async scheduleNextAlarm(extraTs?: number): Promise<void> {
+    const now = Date.now();
     const row = this.ctx.storage.sql
       .exec<{ next_exp: number | null }>(
         "SELECT MIN(key_expires_at) AS next_exp FROM nodes WHERE key_expires_at IS NOT NULL AND key_expires_at > ?",
-        Date.now(),
+        now,
       )
       .toArray()[0];
-    if (row && typeof row.next_exp === "number") {
+    let target: number | null =
+      row && typeof row.next_exp === "number" ? row.next_exp : null;
+    if (typeof extraTs === "number" && extraTs > now) {
+      target = target === null ? extraTs : Math.min(target, extraTs);
+    }
+    if (target !== null) {
       try {
-        await this.ctx.storage.setAlarm(row.next_exp);
+        await this.ctx.storage.setAlarm(target);
       } catch {
         // Ignore alarm scheduling errors in restricted test environments.
       }
     }
   }
 
+  private async scheduleNextExpiryAlarm(): Promise<void> {
+    await this.scheduleNextAlarm();
+  }
+
   override async alarm(): Promise<void> {
     const now = Date.now();
+    await this.flushPendingRelayBytes();
     const expired = this.ctx.storage.sql
       .exec<{ id: string }>(
         "SELECT id FROM nodes WHERE key_expires_at IS NOT NULL AND key_expires_at <= ?",
@@ -1253,7 +1741,30 @@ export class NetworkDO extends DurableObject<Env> {
     if (expired.length > 0) {
       this.broadcastPeerMap();
     }
+    await this.pruneStaleNodesNow(now);
+    // 5.9 / 6.10: Keep per-DO connection_events table bounded.
+    await this.pruneConnectionEvents(now - MAX_CONNECTION_EVENTS_RETENTION_MS);
     await this.scheduleNextExpiryAlarm();
+  }
+
+  async pruneConnectionEvents(cutoffMs: number, maxRows = MAX_CONNECTION_EVENTS_ROWS): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM connection_events WHERE created_at < ?", cutoffMs);
+    this.ctx.storage.sql.exec(
+      "DELETE FROM connection_events WHERE id NOT IN (SELECT id FROM connection_events ORDER BY created_at DESC LIMIT ?)",
+      Math.max(100, Math.floor(maxRows)),
+    );
+  }
+
+  async disconnectViewer(userId: string): Promise<number> {
+    const sockets = this.ctx.getWebSockets(`viewer:${userId}`);
+    for (const ws of sockets) {
+      try {
+        ws.close(1008, "Session revoked");
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    return sockets.length;
   }
 
   async registerNode(input: RegisterNodeInput): Promise<NodeRecord> {
@@ -1326,15 +1837,87 @@ export class NetworkDO extends DurableObject<Env> {
     }
 
     let finalName = input.name;
+    const collisionPolicy = input.collision_policy ?? "suffix";
     const nameCollision = this.ctx.storage.sql
-      .exec<{ present: number }>("SELECT 1 AS present FROM nodes WHERE name = ? LIMIT 1", finalName)
+      .exec<NodeRow>("SELECT * FROM nodes WHERE name = ? LIMIT 1", finalName)
       .toArray()[0];
     if (nameCollision) {
+      if (collisionPolicy === "reject") {
+        throw new Error("UNIQUE: Device name already in use.");
+      }
+      if (collisionPolicy === "replace") {
+        for (const ws of this.ctx.getWebSockets(nameCollision.id)) {
+          try {
+            ws.close(1008, "Device replaced by re-enrollment");
+          } catch {
+            // Ignore close errors.
+          }
+        }
+        const keyExpiresAt =
+          input.key_expires_at !== undefined ? input.key_expires_at : now + DEFAULT_KEY_EXPIRY_MS;
+        this.ctx.storage.sql.exec(
+          `UPDATE nodes
+           SET user_id = ?,
+               wg_public_key = ?,
+               tags_json = ?,
+               endpoints_json = ?,
+               online = 0,
+               last_seen = ?,
+               approved = ?,
+               is_exit_node = ?,
+               ephemeral = ?,
+               client_version = ?,
+               os = ?,
+               key_expires_at = ?,
+               egress_ip = COALESCE(?, egress_ip)
+           WHERE id = ?`,
+          input.user_id,
+          input.wg_public_key,
+          JSON.stringify(input.tags ?? []),
+          JSON.stringify(input.endpoints ?? []),
+          now,
+          input.approved ? 1 : 0,
+          input.is_exit_node ? 1 : 0,
+          input.ephemeral ? 1 : 0,
+          input.client_version ?? null,
+          input.os ?? null,
+          keyExpiresAt,
+          input.egress_ip ?? null,
+          nameCollision.id,
+        );
+        this.broadcastPeerMap();
+        await this.scheduleNextExpiryAlarm();
+        return rowToNode(this.getNodeRow(nameCollision.id)!);
+      }
       const suffix = input.id.slice(-4).toLowerCase();
       finalName = `${finalName.slice(0, 27).replace(/-+$/, "")}-${suffix}`;
     }
 
-    const ipv4Cidr = this.allocateIpv4(input.cidr_prefix);
+    const reservedSet = new Set<string>(input.reserved_ips ?? []);
+    let ipv4Cidr: string;
+    if (input.preferred_ipv4) {
+      const prefRange = parseIpv4CidrRange(`${input.preferred_ipv4}/32`);
+      const netRange = parseIpv4CidrRange(input.cidr_prefix);
+      const alreadyUsed = this.ctx.storage.sql
+        .exec<{ present: number }>(
+          "SELECT 1 AS present FROM nodes WHERE ipv4_cidr = ? LIMIT 1",
+          `${input.preferred_ipv4}/32`,
+        )
+        .toArray()[0];
+      if (prefRange && netRange && cidrsOverlap(prefRange, netRange) && !alreadyUsed) {
+        ipv4Cidr = `${input.preferred_ipv4}/32`;
+      } else {
+        ipv4Cidr = this.allocateIpv4(input.pool_cidr || input.cidr_prefix, reservedSet);
+      }
+    } else if (input.pool_cidr) {
+      try {
+        ipv4Cidr = this.allocateIpv4(input.pool_cidr, reservedSet);
+      } catch {
+        ipv4Cidr = this.allocateIpv4(input.cidr_prefix, reservedSet);
+      }
+    } else {
+      ipv4Cidr = this.allocateIpv4(input.cidr_prefix, reservedSet);
+    }
     const keyExpiresAt =
       input.key_expires_at !== undefined ? input.key_expires_at : now + DEFAULT_KEY_EXPIRY_MS;
 
@@ -1443,6 +2026,90 @@ export class NetworkDO extends DurableObject<Env> {
     return rowToNode(this.getNodeRow(nodeId)!);
   }
 
+  async updateNode(
+    nodeId: string,
+    patch: {
+      name?: string;
+      approved?: boolean;
+      is_exit_node?: boolean;
+      quarantined?: boolean;
+      tags?: string[];
+      key_expires_at?: number | null;
+    },
+  ): Promise<{ node: NodeRecord | null; changed: string[] }> {
+    const existing = this.getNodeRow(nodeId);
+    if (!existing) return { node: null, changed: [] };
+    const changed: string[] = [];
+
+    this.ctx.storage.transactionSync(() => {
+      if (typeof patch.name === "string") {
+        const conflict = this.ctx.storage.sql
+          .exec<{ present: number }>(
+            "SELECT 1 AS present FROM nodes WHERE name = ? AND id != ? LIMIT 1",
+            patch.name,
+            nodeId,
+          )
+          .toArray()[0];
+        if (conflict) {
+          throw new Error("Device name already in use.");
+        }
+        this.ctx.storage.sql.exec("UPDATE nodes SET name = ? WHERE id = ?", patch.name, nodeId);
+        changed.push("name");
+      }
+      if (typeof patch.approved === "boolean") {
+        this.ctx.storage.sql.exec(
+          "UPDATE nodes SET approved = ? WHERE id = ?",
+          patch.approved ? 1 : 0,
+          nodeId,
+        );
+        changed.push("approved");
+      }
+      if (typeof patch.is_exit_node === "boolean") {
+        this.ctx.storage.sql.exec(
+          "UPDATE nodes SET is_exit_node = ? WHERE id = ?",
+          patch.is_exit_node ? 1 : 0,
+          nodeId,
+        );
+        if (!patch.is_exit_node) {
+          this.ctx.storage.sql.exec("DELETE FROM egress_routes WHERE exit_node_id = ?", nodeId);
+        }
+        changed.push("is_exit_node");
+      }
+      if (typeof patch.quarantined === "boolean") {
+        this.ctx.storage.sql.exec(
+          "UPDATE nodes SET quarantined = ? WHERE id = ?",
+          patch.quarantined ? 1 : 0,
+          nodeId,
+        );
+        changed.push("quarantined");
+      }
+      if (Array.isArray(patch.tags)) {
+        this.ctx.storage.sql.exec(
+          "UPDATE nodes SET tags_json = ? WHERE id = ?",
+          JSON.stringify(patch.tags),
+          nodeId,
+        );
+        changed.push("tags");
+      }
+      if (patch.key_expires_at !== undefined) {
+        this.ctx.storage.sql.exec(
+          "UPDATE nodes SET key_expires_at = ? WHERE id = ?",
+          patch.key_expires_at,
+          nodeId,
+        );
+        changed.push("key_expires_at");
+      }
+    });
+
+    if (changed.length > 0) {
+      this.broadcastPeerMap();
+    }
+    if (patch.key_expires_at !== undefined) {
+      await this.scheduleNextExpiryAlarm();
+    }
+    return { node: rowToNode(this.getNodeRow(nodeId)!), changed };
+  }
+
   async deleteNode(nodeId: string): Promise<boolean> {
     const existing = this.getNodeRow(nodeId);
     if (!existing) return false;
@@ -1454,15 +2121,167 @@ export class NetworkDO extends DurableObject<Env> {
         // Ignore close errors.
       }
     }
+    await this.flushPendingRelayBytes();
     this.ctx.storage.sql.exec("DELETE FROM egress_routes WHERE exit_node_id = ?", nodeId);
     this.ctx.storage.sql.exec("DELETE FROM nodes WHERE id = ?", nodeId);
+    this.clearNodeTelemetryMeta(nodeId);
     this.broadcastPeerMap();
     return true;
   }
 
-  async listEgressRoutes(): Promise<EgressRouteRecord[]> {
+  async bulkOperateNodes(input: {
+    node_ids?: string[];
+    filter?: BulkNodeFilter;
+    action: BulkNodeAction;
+    tags?: string[];
+    key_expires_at?: number | null;
+  }): Promise<BulkNodeResult> {
+    const allRows = this.ctx.storage.sql
+      .exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC")
+      .toArray();
+
+    let targets: NodeRow[];
+    if (Array.isArray(input.node_ids) && input.node_ids.length > 0) {
+      const idSet = new Set(input.node_ids);
+      targets = allRows.filter((r) => idSet.has(r.id));
+    } else if (input.filter) {
+      const f = input.filter;
+      const q = (f.search ?? "").trim().toLowerCase();
+      const tagMatch = (f.tag ?? "").trim();
+      const osMatch = (f.os ?? "").trim().toLowerCase();
+      targets = allRows.filter((r) => {
+        if (f.status === "online" && r.online !== 1) return false;
+        if (f.status === "offline" && r.online === 1) return false;
+        if (typeof f.approved === "boolean" && (r.approved === 1) !== f.approved) return false;
+        if (typeof f.quarantined === "boolean" && (r.quarantined === 1) !== f.quarantined) return false;
+        const tags = safeParseStringArray(r.tags_json);
+        if (tagMatch && !tags.includes(tagMatch)) return false;
+        if (osMatch && (r.os ?? "").toLowerCase() !== osMatch) return false;
+        if (q) {
+          const hay = `${r.name} ${r.ipv4_cidr} ${r.os ?? ""} ${r.client_version ?? ""} ${tags.join(" ")}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    } else {
+      return { count: 0, affected_ids: [], skipped_ids: [], deleted_ids: [] };
+    }
+
+    const foundSet = new Set(targets.map((r) => r.id));
+    const skipped_ids = Array.isArray(input.node_ids)
+      ? input.node_ids.filter((id) => !foundSet.has(id))
+      : [];
+    const affected_ids: string[] = [];
+    const deleted_ids: string[] = [];
+
+    if (targets.length === 0) {
+      return { count: 0, affected_ids, skipped_ids, deleted_ids };
+    }
+
+    const action = input.action;
+    if (action === "delete") {
+      for (const row of targets) {
+        for (const ws of this.ctx.getWebSockets(row.id)) {
+          try {
+            ws.close(1000, "Node deleted");
+          } catch {
+            // Ignore close errors.
+          }
+        }
+      }
+      await this.flushPendingRelayBytes();
+      this.ctx.storage.transactionSync(() => {
+        for (const row of targets) {
+          this.ctx.storage.sql.exec("DELETE FROM egress_routes WHERE exit_node_id = ?", row.id);
+          this.ctx.storage.sql.exec("DELETE FROM nodes WHERE id = ?", row.id);
+          affected_ids.push(row.id);
+          deleted_ids.push(row.id);
+        }
+      });
+      for (const id of deleted_ids) {
+        this.clearNodeTelemetryMeta(id);
+      }
+      if (deleted_ids.length > 0) {
+        this.broadcastPeerMap();
+      }
+      return { count: affected_ids.length, affected_ids, skipped_ids, deleted_ids };
+    }
+
+    const cleanTags = Array.isArray(input.tags)
+      ? [...new Set(input.tags.map((t) => t.trim()).filter((t) => t.length > 0 && t.length <= 32))].slice(0, 16)
+      : [];
+    const expiresAt =
+      input.action === "disable_key_expiry"
+        ? null
+        : typeof input.key_expires_at === "number"
+          ? input.key_expires_at
+          : Date.now() + DEFAULT_KEY_EXPIRY_MS;
+
+    this.ctx.storage.transactionSync(() => {
+      for (const row of targets) {
+        switch (action) {
+          case "approve":
+            this.ctx.storage.sql.exec("UPDATE nodes SET approved = 1 WHERE id = ?", row.id);
+            affected_ids.push(row.id);
+            break;
+          case "revoke":
+            this.ctx.storage.sql.exec("UPDATE nodes SET approved = 0 WHERE id = ?", row.id);
+            affected_ids.push(row.id);
+            break;
+          case "quarantine":
+            this.ctx.storage.sql.exec("UPDATE nodes SET quarantined = 1 WHERE id = ?", row.id);
+            affected_ids.push(row.id);
+            break;
+          case "unquarantine":
+            this.ctx.storage.sql.exec("UPDATE nodes SET quarantined = 0 WHERE id = ?", row.id);
+            affected_ids.push(row.id);
+            break;
+          case "tag_add": {
+            const cur = safeParseStringArray(row.tags_json);
+            const merged = [...new Set([...cur, ...cleanTags])].slice(0, 16);
+            this.ctx.storage.sql.exec("UPDATE nodes SET tags_json = ? WHERE id = ?", JSON.stringify(merged), row.id);
+            affected_ids.push(row.id);
+            break;
+          }
+          case "tag_remove": {
+            const removeSet = new Set(cleanTags);
+            const cur = safeParseStringArray(row.tags_json);
+            const kept = cur.filter((t) => !removeSet.has(t));
+            this.ctx.storage.sql.exec("UPDATE nodes SET tags_json = ? WHERE id = ?", JSON.stringify(kept), row.id);
+            affected_ids.push(row.id);
+            break;
+          }
+          case "tag_replace":
+            this.ctx.storage.sql.exec("UPDATE nodes SET tags_json = ? WHERE id = ?", JSON.stringify(cleanTags), row.id);
+            affected_ids.push(row.id);
+            break;
+          case "extend_key":
+          case "disable_key_expiry":
+            this.ctx.storage.sql.exec("UPDATE nodes SET key_expires_at = ? WHERE id = ?", expiresAt, row.id);
+            affected_ids.push(row.id);
+            break;
+        }
+      }
+    });
+
+    if (affected_ids.length > 0) {
+      this.broadcastPeerMap();
+    }
+    if (action === "extend_key" || action === "disable_key_expiry") {
+      await this.scheduleNextExpiryAlarm();
+    }
+    return { count: affected_ids.length, affected_ids, skipped_ids, deleted_ids };
+  }
+
+  async listEgressRoutes(opts?: { limit?: number; offset?: number }): Promise<EgressRouteRecord[]> {
+    const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 1000)));
+    const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
     return this.ctx.storage.sql
-      .exec<EgressRouteRow>("SELECT * FROM egress_routes ORDER BY created_at ASC")
+      .exec<EgressRouteRow>(
+        "SELECT * FROM egress_routes ORDER BY created_at ASC LIMIT ? OFFSET ?",
+        limit,
+        offset,
+      )
       .toArray()
       .map(rowToEgressRoute);
   }
@@ -1534,6 +2353,9 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   async deleteNodesForUser(userId: string): Promise<number> {
+    // 6.0: Immediately terminate removed member's dashboard viewer WebSockets too.
+    await this.disconnectViewer(userId);
+    await this.flushPendingRelayBytes();
     const rows = this.ctx.storage.sql
       .exec<{ id: string }>("SELECT id FROM nodes WHERE user_id = ?", userId)
       .toArray();
@@ -1547,17 +2369,101 @@ export class NetworkDO extends DurableObject<Env> {
       }
       // QC-03: Remove dangling egress routes referencing removed member's nodes.
       this.ctx.storage.sql.exec("DELETE FROM egress_routes WHERE exit_node_id = ?", r.id);
+      this.clearNodeTelemetryMeta(r.id);
     }
     this.ctx.storage.sql.exec("DELETE FROM nodes WHERE user_id = ?", userId);
     if (rows.length > 0) this.broadcastPeerMap();
     return rows.length;
   }
 
-  async listRules(): Promise<AccessRuleRecord[]> {
+  async listRules(opts?: { limit?: number; offset?: number }): Promise<AccessRuleRecord[]> {
+    const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 1000)));
+    const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+    return this.ctx.storage.sql
+      .exec<RuleRow>(
+        "SELECT * FROM access_rules ORDER BY priority ASC, created_at ASC LIMIT ? OFFSET ?",
+        limit,
+        offset,
+      )
+      .toArray()
+      .map(rowToRule);
+  }
+
+  async replaceAllRules(
+    defaultAction: "allow" | "deny",
+    inputs: UpsertRuleInput[],
+  ): Promise<AccessRuleRecord[]> {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM access_rules");
+      this.setMeta("default_action", defaultAction === "deny" ? "deny" : "allow");
+      for (const input of inputs) {
+        const id = input.id ?? randomId("rule");
+        this.ctx.storage.sql.exec(
+          `INSERT INTO access_rules (
+             id, description, src_tag, dst_tag, protocol, port_range, action, enabled, priority, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          input.description,
+          input.src_tag,
+          input.dst_tag,
+          input.protocol,
+          input.port_range ?? "*",
+          input.action,
+          input.enabled === false ? 0 : 1,
+          input.priority ?? 100,
+          now,
+        );
+      }
+    });
+    this.broadcastRulesSync();
     return this.ctx.storage.sql
       .exec<RuleRow>("SELECT * FROM access_rules ORDER BY priority ASC, created_at ASC")
       .toArray()
       .map(rowToRule);
+  }
+
+  async upsertRulesBatch(inputs: UpsertRuleInput[]): Promise<AccessRuleRecord[]> {
+    if (inputs.length === 0) return [];
+    const now = Date.now();
+    const ids: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      for (const input of inputs) {
+        const id = input.id ?? randomId("rule");
+        ids.push(id);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO access_rules (
+             id, description, src_tag, dst_tag, protocol, port_range, action, enabled, priority, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             description = excluded.description,
+             src_tag = excluded.src_tag,
+             dst_tag = excluded.dst_tag,
+             protocol = excluded.protocol,
+             port_range = excluded.port_range,
+             action = excluded.action,
+             enabled = excluded.enabled,
+             priority = excluded.priority`,
+          id,
+          input.description,
+          input.src_tag,
+          input.dst_tag,
+          input.protocol,
+          input.port_range ?? "*",
+          input.action,
+          input.enabled === false ? 0 : 1,
+          input.priority ?? 100,
+          now,
+        );
+      }
+    });
+    this.broadcastRulesSync();
+    const placeholders = ids.map(() => "?").join(",");
+    const rows = this.ctx.storage.sql
+      .exec<RuleRow>(`SELECT * FROM access_rules WHERE id IN (${placeholders})`, ...ids)
+      .toArray();
+    const byId = new Map(rows.map((r) => [r.id, rowToRule(r)]));
+    return ids.map((id) => byId.get(id)!).filter(Boolean);
   }
 
   async upsertRule(input: UpsertRuleInput): Promise<AccessRuleRecord> {
@@ -1714,8 +2620,15 @@ export class NetworkDO extends DurableObject<Env> {
     const staleCutoff = now - 5 * 60_000;
     this.ctx.storage.sql.exec("DELETE FROM ai_reservations WHERE created_at < ?", staleCutoff);
     const currentMinute = Math.floor(now / 60_000);
-    this.ctx.storage.sql.exec("DELETE FROM ai_rpm_windows WHERE minute_bucket < ?", currentMinute - 2);
     this.ctx.storage.sql.exec("DELETE FROM ai_model_rpm_windows WHERE minute_bucket < ?", currentMinute - 2);
+    // 5.9: Prune expired ai_spend_counters (day: >35d, month: >13mo).
+    const dayCutoff = `day:${new Date(now - 35 * 86_400_000).toISOString().slice(0, 10)}`;
+    const monthCutoff = `month:${new Date(now - 400 * 86_400_000).toISOString().slice(0, 7)}`;
+    this.ctx.storage.sql.exec(
+      "DELETE FROM ai_spend_counters WHERE (scope_key LIKE 'day:%' AND scope_key < ?) OR (scope_key LIKE 'month:%' AND scope_key < ?)",
+      dayCutoff,
+      monthCutoff,
+    );
   }
 
   private utcDateKeys(now = Date.now()): { dayKey: string; monthKey: string } {
@@ -2267,6 +3180,22 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   async purgeNetwork(): Promise<void> {
+    if (this.broadcastTimer !== null) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
+    }
+    this.broadcastPending = false;
+    for (const reqId of Array.from(this.pendingTunnelRequests.keys())) {
+      this.settlePendingTunnel(reqId, {
+        ok: false,
+        status: 502,
+        headers: [],
+        body: EMPTY_BYTES,
+        bytes_tx: 0,
+        bytes_rx: 0,
+        error: "Network deleted.",
+      });
+    }
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.close(1000, "Network deleted");
@@ -2283,7 +3212,6 @@ export class NetworkDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM ai_wallet");
     this.ctx.storage.sql.exec("DELETE FROM ai_reservations");
     this.ctx.storage.sql.exec("DELETE FROM ai_spend_counters");
-    this.ctx.storage.sql.exec("DELETE FROM ai_rpm_windows");
     this.ctx.storage.sql.exec("DELETE FROM ai_model_rpm_windows");
     try {
       await this.ctx.storage.deleteAlarm();
@@ -2319,7 +3247,7 @@ export class NetworkDO extends DurableObject<Env> {
         ok: false,
         status: 502,
         headers: [],
-        body_b64: "",
+        body: EMPTY_BYTES,
         bytes_tx: 0,
         bytes_rx: 0,
         error: "Target device is not approved or key expired.",
@@ -2333,25 +3261,82 @@ export class NetworkDO extends DurableObject<Env> {
         ok: false,
         status: 502,
         headers: [],
-        body_b64: "",
+        body: EMPTY_BYTES,
         bytes_tx: 0,
         bytes_rx: 0,
         error: "Target device is offline.",
       };
     }
 
-    let bodyBytes: Uint8Array;
-    try {
-      bodyBytes = base64ToBytes(input.body_b64);
-    } catch {
+    // 0.12 / 5.1: Cap concurrent in-flight tunnel proxy requests and total buffered response bytes.
+    if (this.pendingTunnelBufferBytes >= MAX_TOTAL_TUNNEL_BUFFER_BYTES) {
       return {
         ok: false,
-        status: 400,
+        status: 503,
         headers: [],
-        body_b64: "",
+        body: EMPTY_BYTES,
         bytes_tx: 0,
         bytes_rx: 0,
-        error: "Invalid request body encoding.",
+        error: "Tunnel buffer saturated; please retry.",
+      };
+    }
+    if (this.pendingTunnelRequests.size >= MAX_CONCURRENT_TUNNELS_NETWORK) {
+      return {
+        ok: false,
+        status: 429,
+        headers: [],
+        body: EMPTY_BYTES,
+        bytes_tx: 0,
+        bytes_rx: 0,
+        error: "Too many concurrent tunnel requests on this network.",
+      };
+    }
+    let nodePending = 0;
+    for (const pending of this.pendingTunnelRequests.values()) {
+      if (pending.nodeId === input.node_id) nodePending += 1;
+    }
+    if (nodePending >= MAX_CONCURRENT_TUNNELS_NODE) {
+      return {
+        ok: false,
+        status: 429,
+        headers: [],
+        body: EMPTY_BYTES,
+        bytes_tx: 0,
+        bytes_rx: 0,
+        error: "Too many concurrent tunnel requests to this device.",
+      };
+    }
+
+    let bodyBytes: Uint8Array;
+    if (input.body instanceof Uint8Array) {
+      bodyBytes = input.body;
+    } else if (typeof input.body_b64 === "string") {
+      try {
+        bodyBytes = base64ToBytes(input.body_b64);
+      } catch {
+        return {
+          ok: false,
+          status: 400,
+          headers: [],
+          body: EMPTY_BYTES,
+          bytes_tx: 0,
+          bytes_rx: 0,
+          error: "Invalid request body encoding.",
+        };
+      }
+    } else {
+      bodyBytes = EMPTY_BYTES;
+    }
+
+    if (bodyBytes.byteLength > TUNNEL_MAX_REQUEST_BYTES) {
+      return {
+        ok: false,
+        status: 413,
+        headers: [],
+        body: EMPTY_BYTES,
+        bytes_tx: 0,
+        bytes_rx: 0,
+        error: "Request body exceeds the 10 MB tunnel limit.",
       };
     }
 
@@ -2361,13 +3346,11 @@ export class NetworkDO extends DurableObject<Env> {
 
     return new Promise<TunnelHttpProxyResult>((resolve) => {
       const timer = setTimeout(() => {
-        if (!this.pendingTunnelRequests.has(reqId)) return;
-        this.pendingTunnelRequests.delete(reqId);
-        resolve({
+        this.settlePendingTunnel(reqId, {
           ok: false,
           status: 504,
           headers: [],
-          body_b64: "",
+          body: EMPTY_BYTES,
           bytes_tx: bytesTx,
           bytes_rx: 0,
           error: "Tunnel request timed out.",
@@ -2396,7 +3379,7 @@ export class NetworkDO extends DurableObject<Env> {
             method: input.method,
             path: input.path,
             headers: input.headers,
-            body_b64: chunkedBody ? "" : input.body_b64,
+            body_b64: chunkedBody ? "" : bytesToBase64(bodyBytes),
             body_chunks_following: chunkedBody,
           }),
         );
@@ -2419,13 +3402,11 @@ export class NetworkDO extends DurableObject<Env> {
           }
         }
       } catch {
-        clearTimeout(timer);
-        this.pendingTunnelRequests.delete(reqId);
-        resolve({
+        this.settlePendingTunnel(reqId, {
           ok: false,
           status: 502,
           headers: [],
-          body_b64: "",
+          body: EMPTY_BYTES,
           bytes_tx: bytesTx,
           bytes_rx: 0,
           error: "Failed to send request to target device.",

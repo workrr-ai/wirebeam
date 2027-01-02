@@ -12,4 +12,6 @@ This directory hosts redacted third-party penetration test reports, independent 
 
 | Date | Assessor | Scope | Status | Report |
 | :--- | :--- | :--- | :--- | :--- |
-| _TBD_ | _Independent auditor_ | Control plane (`control-plane/`), Admin plane (`admin-plane/`), Rust data plane (`client/`) | Planned pre-GA | _Pending_ |
+| _TBD_ | _Independent auditor_ | Public core (`control-plane/`, `client/`); private/out-of-repo `wirebeam-cloud` (`CLOUD_PRO`) scoped separately | Planned pre-GA | _Pending_ |
+
+> **Note:** `wirebeam-cloud` (`CLOUD_PRO`, which includes hosted Pro and operator/admin tooling) is a private/out-of-repo component excluded from this public repository.

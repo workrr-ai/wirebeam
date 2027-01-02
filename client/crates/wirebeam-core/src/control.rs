@@ -72,6 +72,8 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerMapPayload {
+    #[serde(default)]
+    pub self_name: Option<String>,
     pub self_ipv4: String,
     #[serde(default)]
     pub self_tags: Vec<String>,
@@ -156,12 +158,49 @@ pub struct AttestResponsePayload {
     pub error: Option<String>,
 }
 
-/// Computes exponential backoff with jitter capped at 30 seconds for WS reconnects.
+/// Computes exponential backoff with full jitter in `[0.5 * capped, capped]` capped at 30 seconds
+/// for control-plane WebSocket reconnects.
 pub fn reconnect_delay(attempt: u32, seed: u8) -> Duration {
     let base_ms = 500u64.saturating_mul(2u64.saturating_pow(attempt.min(6)));
     let capped = base_ms.min(30_000);
-    let jitter = (seed as u64) * 5;
-    Duration::from_millis(capped + jitter)
+    let half = capped / 2;
+    let span = capped - half;
+    let jitter = (span.saturating_mul(seed as u64)) / 255;
+    Duration::from_millis(half + jitter)
+}
+
+#[derive(Deserialize)]
+struct WsRawEnvelope<'a> {
+    #[serde(rename = "type")]
+    msg_type: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    payload: &'a serde_json::value::RawValue,
+}
+
+async fn send_event_logged<T: Send + 'static>(
+    tx: &mpsc::Sender<T>,
+    event: T,
+    label: &str,
+    wait_on_full: Duration,
+) {
+    match tx.try_send(event) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            eprintln!("Control channel '{label}' closed; dropping inbound message.");
+        }
+        Err(mpsc::error::TrySendError::Full(item)) => {
+            eprintln!("Control channel '{label}' full; waiting briefly for backpressure.");
+            match tokio::time::timeout(wait_on_full, tx.send(item)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    eprintln!("Control channel '{label}' closed while waiting.");
+                }
+                Err(_) => {
+                    eprintln!("Control channel '{label}' timed out while full; dropped message.");
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,32 +351,87 @@ pub async fn run_control_loop_with_tunnel(
     run_control_loop_full(cfg, config_path, state, endpoints, cmd_rx, turn_creds_tx, tunnel_tx, None, None).await
 }
 
+/// Bundled options for `run_control_loop_with_options`.
+pub struct ControlLoopOptions {
+    pub cfg: DeviceConfig,
+    pub config_path: Option<std::path::PathBuf>,
+    pub state: Arc<RwLock<MeshState>>,
+    pub endpoints: Vec<String>,
+    pub cmd_rx: mpsc::Receiver<ControlCommand>,
+    pub turn_creds_tx: mpsc::Sender<TurnCredsResponsePayload>,
+    pub tunnel_tx: Option<mpsc::Sender<TunnelInboundEvent>>,
+    pub attest_tx: Option<mpsc::Sender<AttestResponsePayload>>,
+    pub moved_tx: Option<mpsc::Sender<NodeMovedPayload>>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run_control_loop_full(
-    mut cfg: DeviceConfig,
+    cfg: DeviceConfig,
     config_path: Option<std::path::PathBuf>,
     state: Arc<RwLock<MeshState>>,
-    mut endpoints: Vec<String>,
-    mut cmd_rx: mpsc::Receiver<ControlCommand>,
+    endpoints: Vec<String>,
+    cmd_rx: mpsc::Receiver<ControlCommand>,
     turn_creds_tx: mpsc::Sender<TurnCredsResponsePayload>,
     tunnel_tx: Option<mpsc::Sender<TunnelInboundEvent>>,
     attest_tx: Option<mpsc::Sender<AttestResponsePayload>>,
     moved_tx: Option<mpsc::Sender<NodeMovedPayload>>,
 ) {
+    run_control_loop_with_options(ControlLoopOptions {
+        cfg,
+        config_path,
+        state,
+        endpoints,
+        cmd_rx,
+        turn_creds_tx,
+        tunnel_tx,
+        attest_tx,
+        moved_tx,
+    })
+    .await
+}
+
+pub async fn run_control_loop_with_options(opts: ControlLoopOptions) {
+    let ControlLoopOptions {
+        mut cfg,
+        config_path,
+        state,
+        mut endpoints,
+        mut cmd_rx,
+        turn_creds_tx,
+        tunnel_tx,
+        attest_tx,
+        moved_tx,
+    } = opts;
     let mut attempt: u32 = 0;
     let mut nat_type = NatType::Cone;
     loop {
-        if let Ok(multi) = crate::config::MultiNetworkConfig::load(&crate::config::MultiNetworkConfig::default_path()) {
-            if let Some(p) = multi.networks.iter().find(|p| p.config.network_id == cfg.network_id) {
-                if !p.config.device_token.is_empty() {
-                    cfg.device_token = p.config.device_token.clone();
+        let net_id_reload = cfg.network_id.clone();
+        let cfg_path_reload = config_path.clone();
+        if let Ok(Some(fresh_token)) = tokio::task::spawn_blocking(move || {
+            if let Ok(multi) = crate::config::MultiNetworkConfig::load(
+                &crate::config::MultiNetworkConfig::default_path(),
+            ) {
+                if let Some(p) = multi
+                    .networks
+                    .iter()
+                    .find(|p| p.config.network_id == net_id_reload)
+                {
+                    if !p.config.device_token.is_empty() {
+                        return Some(p.config.device_token.clone());
+                    }
+                }
+            } else if let Some(ref path) = cfg_path_reload {
+                if let Ok(fresh) = DeviceConfig::load(path) {
+                    if fresh.network_id == net_id_reload && !fresh.device_token.is_empty() {
+                        return Some(fresh.device_token);
+                    }
                 }
             }
-        } else if let Some(ref path) = config_path {
-            if let Ok(fresh) = DeviceConfig::load(path) {
-                if fresh.network_id == cfg.network_id && !fresh.device_token.is_empty() {
-                    cfg.device_token = fresh.device_token;
-                }
-            }
+            None
+        })
+        .await
+        {
+            cfg.device_token = fresh_token;
         }
         let ws_url = cfg.ws_url();
         if ws_url.is_empty() {
@@ -354,15 +448,32 @@ pub async fn run_control_loop_full(
                 continue;
             }
         };
-        if let Ok(val) = format!("Bearer {}", cfg.device_token).parse() {
-            req.headers_mut().insert(AUTHORIZATION, val);
+        if cfg.device_token.trim().is_empty() {
+            eprintln!("Refusing to connect control-plane WebSocket with empty device token.");
+            tokio::time::sleep(reconnect_delay(attempt, rand::random())).await;
+            attempt = attempt.saturating_add(1);
+            continue;
         }
+        let auth_header = match format!("Bearer {}", cfg.device_token).parse() {
+            Ok(val) => val,
+            Err(_) => {
+                eprintln!("Refusing to connect control-plane WebSocket with invalid Authorization header.");
+                tokio::time::sleep(reconnect_delay(attempt, rand::random())).await;
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+        };
+        req.headers_mut().insert(AUTHORIZATION, auth_header);
 
         match tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req)).await {
             Ok(Ok((stream, _))) => {
                 attempt = 0;
                 let (mut sink, mut source) = stream.split();
 
+                let (reg_tags, reg_is_exit_node) = {
+                    let s = state.read().await;
+                    (s.self_tags.clone(), s.self_is_exit_node)
+                };
                 let reg = WsEnvelope::new(
                     "node.register",
                     "reg_1",
@@ -371,8 +482,8 @@ pub async fn run_control_loop_full(
                         wg_public_key: cfg.public_key.clone(),
                         os: Some(std::env::consts::OS.to_string()),
                         client_version: Some(VERSION.to_string()),
-                        tags: vec![],
-                        is_exit_node: false,
+                        tags: reg_tags,
+                        is_exit_node: reg_is_exit_node,
                     },
                 );
                 if let Ok(json) = serde_json::to_string(&reg) {
@@ -531,11 +642,15 @@ pub async fn run_control_loop_full(
                                 Some(Ok(Message::Text(text))) => {
                                     last_rx = std::time::Instant::now();
                                     pending_ping_since = None;
-                                    if let Ok(raw) = serde_json::from_str::<WsEnvelope<serde_json::Value>>(&text) {
-                                        match raw.msg_type.as_str() {
+                                    if let Ok(raw) = serde_json::from_str::<WsRawEnvelope<'_>>(&text) {
+                                        let payload_json = raw.payload.get();
+                                        match raw.msg_type.as_ref() {
                                             "mesh.peer_map" => {
-                                                if let Ok(pm) = serde_json::from_value::<PeerMapPayload>(raw.payload) {
+                                                if let Ok(pm) = serde_json::from_str::<PeerMapPayload>(payload_json) {
                                                     let mut s = state.write().await;
+                                                    if let Some(name) = pm.self_name.filter(|v| !v.is_empty()) {
+                                                        s.self_name = name;
+                                                    }
                                                     s.self_ipv4 = pm.self_ipv4;
                                                     s.self_tags = pm.self_tags;
                                                     s.self_is_exit_node = pm.self_is_exit_node;
@@ -561,40 +676,70 @@ pub async fn run_control_loop_full(
                                                 }
                                             }
                                             "mesh.rules_sync" => {
-                                                if let Ok(rs) = serde_json::from_value::<RulesSyncPayload>(raw.payload) {
+                                                if let Ok(rs) = serde_json::from_str::<RulesSyncPayload>(payload_json) {
                                                     let mut s = state.write().await;
                                                     s.rules = rs.rules;
                                                     s.default_action = rs.default_action;
                                                 }
                                             }
                                             "turn.creds_response" => {
-                                                if let Ok(tc) = serde_json::from_value::<TurnCredsResponsePayload>(raw.payload) {
-                                                    let _ = turn_creds_tx.try_send(tc);
+                                                if let Ok(tc) = serde_json::from_str::<TurnCredsResponsePayload>(payload_json) {
+                                                    send_event_logged(
+                                                        &turn_creds_tx,
+                                                        tc,
+                                                        "turn_creds_tx",
+                                                        Duration::from_millis(500),
+                                                    )
+                                                    .await;
                                                 }
                                             }
                                             "attest.response" => {
                                                 if let Some(ref tx) = attest_tx {
-                                                    if let Ok(ar) = serde_json::from_value::<AttestResponsePayload>(raw.payload) {
-                                                        let _ = tx.try_send(ar);
+                                                    if let Ok(ar) = serde_json::from_str::<AttestResponsePayload>(payload_json) {
+                                                        send_event_logged(
+                                                            tx,
+                                                            ar,
+                                                            "attest_tx",
+                                                            Duration::from_millis(500),
+                                                        )
+                                                        .await;
                                                     }
                                                 }
                                             }
                                             "tunnel.http_request" => {
                                                 if let Some(ref tx) = tunnel_tx {
-                                                    if let Ok(req) = serde_json::from_value::<TunnelHttpRequestPayload>(raw.payload) {
-                                                        let _ = tx.try_send(TunnelInboundEvent::Request(req));
+                                                    if let Ok(req) = serde_json::from_str::<TunnelHttpRequestPayload>(payload_json) {
+                                                        send_event_logged(
+                                                            tx,
+                                                            TunnelInboundEvent::Request(req),
+                                                            "tunnel_tx",
+                                                            Duration::from_secs(2),
+                                                        )
+                                                        .await;
                                                     }
                                                 }
                                             }
                                             "tunnel.http_req_chunk" => {
                                                 if let Some(ref tx) = tunnel_tx {
-                                                    if let Ok(chunk) = serde_json::from_value::<TunnelHttpReqChunkPayload>(raw.payload) {
-                                                        let _ = tx.try_send(TunnelInboundEvent::Chunk(chunk));
+                                                    if let Ok(chunk) = serde_json::from_str::<TunnelHttpReqChunkPayload>(payload_json) {
+                                                        send_event_logged(
+                                                            tx,
+                                                            TunnelInboundEvent::Chunk(chunk),
+                                                            "tunnel_tx",
+                                                            Duration::from_secs(2),
+                                                        )
+                                                        .await;
                                                     }
                                                 }
                                             }
                                             "node.moved" => {
-                                                if let Ok(moved) = serde_json::from_value::<NodeMovedPayload>(raw.payload) {
+                                                if let Ok(moved) = serde_json::from_str::<NodeMovedPayload>(payload_json) {
+                                                    if !crate::config::validate_network_id(&moved.target_network_id) {
+                                                        eprintln!(
+                                                            "Ignoring node.moved with invalid target_network_id."
+                                                        );
+                                                        continue;
+                                                    }
                                                     let old_net_id = cfg.network_id.clone();
                                                     let new_cfg = DeviceConfig {
                                                         control_url: cfg.control_url.clone(),
@@ -615,16 +760,25 @@ pub async fn run_control_loop_full(
                                                     };
                                                     let multi_path = crate::config::MultiNetworkConfig::default_path();
                                                     let legacy_path = config_path.clone().unwrap_or_else(DeviceConfig::default_path);
-                                                    let mut multi = crate::config::MultiNetworkConfig::load_or_migrate(&multi_path, &legacy_path);
-                                                    multi.replace_network(&old_net_id, new_cfg.clone());
-                                                    let _ = multi.save(&multi_path);
-                                                    if let Ok(existing_legacy) = DeviceConfig::load(&legacy_path) {
-                                                        if existing_legacy.network_id == old_net_id {
-                                                            let _ = new_cfg.save(&legacy_path);
+                                                    let _ = tokio::task::spawn_blocking(move || {
+                                                        let mut multi = crate::config::MultiNetworkConfig::load_or_migrate(&multi_path, &legacy_path);
+                                                        multi.replace_network(&old_net_id, new_cfg.clone());
+                                                        let _ = multi.save(&multi_path);
+                                                        if let Ok(existing_legacy) = DeviceConfig::load(&legacy_path) {
+                                                            if existing_legacy.network_id == old_net_id {
+                                                                let _ = new_cfg.save(&legacy_path);
+                                                            }
                                                         }
-                                                    }
+                                                    })
+                                                    .await;
                                                     if let Some(ref tx) = moved_tx {
-                                                        let _ = tx.try_send(moved);
+                                                        send_event_logged(
+                                                            tx,
+                                                            moved,
+                                                            "moved_tx",
+                                                            Duration::from_millis(500),
+                                                        )
+                                                        .await;
                                                     }
                                                     return;
                                                 }
@@ -760,5 +914,24 @@ mod tests {
             Duration::from_secs(5),
             Duration::from_secs(15),
         ));
+    }
+
+    #[test]
+    fn reconnect_delay_uses_full_jitter_in_half_to_capped_range() {
+        assert_eq!(reconnect_delay(10, 0), Duration::from_millis(15_000));
+        assert_eq!(reconnect_delay(10, 255), Duration::from_millis(30_000));
+        let mid = reconnect_delay(10, 128);
+        assert!(mid >= Duration::from_millis(15_000) && mid <= Duration::from_millis(30_000));
+        assert_eq!(reconnect_delay(0, 0), Duration::from_millis(250));
+        assert_eq!(reconnect_delay(0, 255), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn raw_envelope_parses_payload_in_single_pass() {
+        let json = r#"{"v":1,"type":"mesh.rules_sync","id":"r1","ts":1,"payload":{"rules":[],"default_action":"deny"}}"#;
+        let raw: WsRawEnvelope<'_> = serde_json::from_str(json).unwrap();
+        assert_eq!(raw.msg_type.as_ref(), "mesh.rules_sync");
+        let parsed: RulesSyncPayload = serde_json::from_str(raw.payload.get()).unwrap();
+        assert_eq!(parsed.default_action, RuleAction::Deny);
     }
 }

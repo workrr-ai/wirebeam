@@ -10,5 +10,9 @@
     <array>
         <string>group.io.wirebeam.app</string>
     </array>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>$(AppIdentifierPrefix)group.io.wirebeam.app</string>
+    </array>
 </dict>
 </plist>

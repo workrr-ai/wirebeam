@@ -2,22 +2,32 @@
 // Listens on 127.0.0.1:41823 (override via WIREBEAM_ATTEST_ADDR) and ONLY accepts requests
 // whose Origin matches this daemon's configured control-plane origin.
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{mpsc, oneshot, Mutex, RwLock, Semaphore};
 use wirebeam_core::config::DeviceConfig;
 use wirebeam_core::control::{AttestResponsePayload, ControlCommand};
 
 pub const DEFAULT_ATTEST_ADDR: &str = "127.0.0.1:41823";
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 32;
+const MAX_PENDING_CHALLENGES: usize = 64;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const ATTEST_FIRST_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTEST_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
+const FORCE_RECONNECT_COOLDOWN: Duration = Duration::from_secs(15);
+
+fn has_ascii_control(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
 
 async fn request_attestation_with_timeouts(
     cmd_tx: &mpsc::Sender<ControlCommand>,
     pending: &PendingMap,
+    last_force_reconnect: &Arc<Mutex<Option<Instant>>>,
     challenge: &str,
     first_timeout: Duration,
     retry_timeout: Duration,
@@ -25,6 +35,12 @@ async fn request_attestation_with_timeouts(
     let (tx, rx) = oneshot::channel();
     {
         let mut map = pending.lock().await;
+        if map.contains_key(challenge) {
+            return Err("challenge_in_flight");
+        }
+        if map.len() >= MAX_PENDING_CHALLENGES {
+            return Err("too_many_pending");
+        }
         map.insert(challenge.to_string(), tx);
     }
     if cmd_tx
@@ -43,8 +59,21 @@ async fn request_attestation_with_timeouts(
         return Ok(resp);
     }
 
-    // First attempt timed out or dropped; force a fresh WS reconnect and retry once.
-    if cmd_tx.send(ControlCommand::ForceReconnect).await.is_err() {
+    // Rate-limit ForceReconnect so web-originated GET /authorize floods cannot bounce the WS repeatedly.
+    let should_force_reconnect = {
+        let mut last = last_force_reconnect.lock().await;
+        let now = Instant::now();
+        if last
+            .map(|t| now.duration_since(t) >= FORCE_RECONNECT_COOLDOWN)
+            .unwrap_or(true)
+        {
+            *last = Some(now);
+            true
+        } else {
+            false
+        }
+    };
+    if should_force_reconnect && cmd_tx.send(ControlCommand::ForceReconnect).await.is_err() {
         let mut map = pending.lock().await;
         map.remove(challenge);
         return Err("not_connected");
@@ -79,11 +108,13 @@ async fn request_attestation_with_timeouts(
 async fn request_attestation_with_retry(
     cmd_tx: &mpsc::Sender<ControlCommand>,
     pending: &PendingMap,
+    last_force_reconnect: &Arc<Mutex<Option<Instant>>>,
     challenge: &str,
 ) -> Result<AttestResponsePayload, &'static str> {
     request_attestation_with_timeouts(
         cmd_tx,
         pending,
+        last_force_reconnect,
         challenge,
         ATTEST_FIRST_TIMEOUT,
         ATTEST_RETRY_TIMEOUT,
@@ -97,6 +128,7 @@ pub struct ActiveAttest {
     pub control_plane_url: String,
     pub cmd_tx: mpsc::Sender<ControlCommand>,
     pub pending: PendingMap,
+    pub last_force_reconnect: Arc<Mutex<Option<Instant>>>,
 }
 
 pub type AttestHub = Arc<RwLock<HashMap<String, ActiveAttest>>>;
@@ -108,13 +140,25 @@ pub fn new_attest_hub() -> AttestHub {
 async fn resolve_active_attest(
     hub: &AttestHub,
     network_id: Option<&str>,
-) -> Option<(String, mpsc::Sender<ControlCommand>, PendingMap)> {
+) -> Option<(
+    String,
+    mpsc::Sender<ControlCommand>,
+    PendingMap,
+    Arc<Mutex<Option<Instant>>>,
+)> {
     let guard = hub.read().await;
     let entry = match network_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(nid) => guard.get(nid),
         None => guard.values().next(),
     };
-    entry.map(|a| (a.control_plane_url.clone(), a.cmd_tx.clone(), Arc::clone(&a.pending)))
+    entry.map(|a| {
+        (
+            a.control_plane_url.clone(),
+            a.cmd_tx.clone(),
+            Arc::clone(&a.pending),
+            Arc::clone(&a.last_force_reconnect),
+        )
+    })
 }
 
 async fn any_control_plane_url(hub: &AttestHub) -> Option<String> {
@@ -150,7 +194,7 @@ pub fn extract_origin(url: &str) -> Option<String> {
         return None;
     }
     let rest = &trimmed[scheme_end + 3..];
-    let authority_end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = rest[..authority_end].to_ascii_lowercase();
     if authority.is_empty() {
         return None;
@@ -237,34 +281,62 @@ pub async fn run_attest_server(hub: AttestHub, fallback_control_url: String) {
     println!("Wirebeam attest listener ready on http://{bind_addr}/attest");
 
     let fallback = Arc::new(fallback_control_url);
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
-        let Ok((stream, _addr)) = listener.accept().await else {
+        let Ok((stream, addr)) = listener.accept().await else {
             break;
+        };
+        let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+            drop(stream);
+            continue;
         };
         let hub_conn = Arc::clone(&hub);
         let fb_conn = Arc::clone(&fallback);
         tokio::spawn(async move {
-            let _ = handle_connection(stream, hub_conn, &fb_conn).await;
+            let _permit = permit;
+            let _ = handle_connection_with_peer(stream, addr.ip(), hub_conn, &fb_conn).await;
         });
     }
 }
 
+/// Validates and normalizes `return_to` strictly for top-level `GET /authorize` redirects.
+/// Rejects raw ASCII control characters (preventing WHATWG parser CR/LF/TAB stripping and HTTP
+/// response splitting), query strings, fragments, and userinfo, and returns the canonical URL.
+pub fn validate_and_normalize_return_to(return_to: &str, control_plane_url: &str) -> Option<String> {
+    if has_ascii_control(return_to) {
+        return None;
+    }
+    let trimmed = return_to.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    if parsed.path() != "/oauth/authorize/complete" {
+        return None;
+    }
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let canonical = parsed.as_str();
+    let origin = extract_origin(canonical)?;
+    if !is_allowed_origin(&origin, control_plane_url) {
+        return None;
+    }
+    Some(canonical.to_string())
+}
+
 /// Validates the `return_to` URL for top-level `GET /authorize` redirects so only
 /// the configured Wirebeam control plane's `/oauth/authorize/complete` endpoint is accepted.
+#[cfg(test)]
 pub fn is_valid_return_to(return_to: &str, control_plane_url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(return_to.trim()) else {
-        return false;
-    };
-    if parsed.path() != "/oauth/authorize/complete" {
-        return false;
-    }
-    if parsed.fragment().is_some() {
-        return false;
-    }
-    let Some(origin) = extract_origin(return_to) else {
-        return false;
-    };
-    is_allowed_origin(&origin, control_plane_url)
+    validate_and_normalize_return_to(return_to, control_plane_url).is_some()
 }
 
 fn percent_decode(input: &str) -> String {
@@ -330,6 +402,9 @@ fn url_encode(input: &str) -> String {
 }
 
 async fn send_redirect(stream: &mut TcpStream, location: &str) -> std::io::Result<()> {
+    if has_ascii_control(location) {
+        return send_json(stream, 400, "Bad Request", None, r#"{"error":"invalid_redirect"}"#).await;
+    }
     let resp = format!(
         "HTTP/1.1 302 Found\r\n\
          Location: {location}\r\n\
@@ -337,32 +412,55 @@ async fn send_redirect(stream: &mut TcpStream, location: &str) -> std::io::Resul
          Content-Length: 0\r\n\
          Connection: close\r\n\r\n"
     );
-    stream.write_all(resp.as_bytes()).await?;
-    stream.flush().await
+    let write_res = tokio::time::timeout(IO_TIMEOUT, async {
+        stream.write_all(resp.as_bytes()).await?;
+        stream.flush().await
+    })
+    .await;
+    match write_res {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out")),
+    }
 }
 
-async fn handle_connection(
+async fn handle_connection_with_peer(
     mut stream: TcpStream,
+    peer_ip: IpAddr,
     hub: AttestHub,
     fallback_control_url: &str,
 ) -> std::io::Result<()> {
+    if !peer_ip.is_loopback() {
+        return send_json(&mut stream, 403, "Forbidden", None, r#"{"error":"loopback_only"}"#).await;
+    }
     let mut buf = Vec::with_capacity(4096);
     let mut temp = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut temp).await?;
-        if n == 0 {
-            return Ok(());
+    let mut scan_from = 0usize;
+    let header_end = match tokio::time::timeout(IO_TIMEOUT, async {
+        loop {
+            let n = stream.read(&mut temp).await?;
+            if n == 0 {
+                return Ok::<Option<usize>, std::io::Error>(None);
+            }
+            buf.extend_from_slice(&temp[..n]);
+            if buf.len() > MAX_REQUEST_BYTES {
+                send_json(&mut stream, 413, "Payload Too Large", None, r#"{"error":"payload_too_large"}"#).await?;
+                return Ok(None);
+            }
+            if let Some(rel) = buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+                return Ok(Some(scan_from + rel + 4));
+            }
+            scan_from = buf.len().saturating_sub(3);
         }
-        buf.extend_from_slice(&temp[..n]);
-        if buf.len() > MAX_REQUEST_BYTES {
-            return send_json(&mut stream, 413, "Payload Too Large", None, r#"{"error":"payload_too_large"}"#).await;
+    })
+    .await
+    {
+        Ok(Ok(Some(pos))) => pos,
+        Ok(Ok(None)) => return Ok(()),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return send_json(&mut stream, 408, "Request Timeout", None, r#"{"error":"request_timeout"}"#).await;
         }
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
+    };
 
     let head = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = head.lines();
@@ -372,37 +470,49 @@ async fn handle_connection(
     let raw_target = req_parts.next().unwrap_or("");
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
 
-    let control_plane_url = any_control_plane_url(&hub)
+    let control_plane_url = match any_control_plane_url(&hub).await {
+        Some(u) => u,
+        None => tokio::task::spawn_blocking(|| {
+            DeviceConfig::load(&DeviceConfig::default_path())
+                .ok()
+                .map(|c| c.control_url)
+        })
         .await
-        .or_else(|| DeviceConfig::load(&DeviceConfig::default_path()).ok().map(|c| c.control_url))
-        .unwrap_or_else(|| fallback_control_url.to_string());
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| fallback_control_url.to_string()),
+    };
 
     // Top-level browser navigation redirect: immune to Mixed Content & Local Network Access blocks.
     if method.eq_ignore_ascii_case("GET") && path == "/authorize" {
         let params = parse_query_params(query);
         let challenge = params.get("challenge").map(|s| s.trim().to_string()).unwrap_or_default();
-        let return_to = params.get("return_to").map(|s| s.trim().to_string()).unwrap_or_default();
+        let return_to = params.get("return_to").map(|s| s.to_string()).unwrap_or_default();
         let network_id = params.get("network_id").map(|s| s.trim().to_string());
-        if challenge.is_empty() || challenge.len() > 2048 {
+        if challenge.is_empty() || challenge.len() > 2048 || has_ascii_control(&challenge) {
             return send_json(&mut stream, 400, "Bad Request", None, r#"{"error":"invalid_challenge"}"#).await;
         }
-        if !is_valid_return_to(&return_to, &control_plane_url) {
+        let Some(canonical_return_to) = validate_and_normalize_return_to(&return_to, &control_plane_url) else {
             return send_json(&mut stream, 403, "Forbidden", None, r#"{"error":"invalid_return_to"}"#).await;
-        }
-        let Some((_, cmd_tx, pending)) = resolve_active_attest(&hub, network_id.as_deref()).await else {
-            let loc = format!("{return_to}?error=vpn_disconnected");
+        };
+        let Some((_, cmd_tx, pending, last_fr)) = resolve_active_attest(&hub, network_id.as_deref()).await else {
+            let loc = format!("{canonical_return_to}?error=vpn_disconnected");
             return send_redirect(&mut stream, &loc).await;
         };
-        let loc = match request_attestation_with_retry(&cmd_tx, &pending, &challenge).await {
+        let loc = match request_attestation_with_retry(&cmd_tx, &pending, &last_fr, &challenge).await {
             Ok(resp) if resp.ok && resp.attestation.is_some() => {
                 let att = resp.attestation.unwrap_or_default();
-                format!("{return_to}?challenge={}&attestation={}", url_encode(&challenge), url_encode(&att))
+                format!(
+                    "{canonical_return_to}?challenge={}&attestation={}",
+                    url_encode(&challenge),
+                    url_encode(&att)
+                )
             }
             Ok(resp) => {
                 let err = resp.error.unwrap_or_else(|| "attestation_denied".to_string());
-                format!("{return_to}?error={}", url_encode(&err))
+                format!("{canonical_return_to}?error={}", url_encode(&err))
             }
-            Err(_) => format!("{return_to}?error=vpn_disconnected"),
+            Err(_) => format!("{canonical_return_to}?error=vpn_disconnected"),
         };
         return send_redirect(&mut stream, &loc).await;
     }
@@ -416,7 +526,7 @@ async fn handle_connection(
             if key == "origin" {
                 origin = Some(val.to_string());
             } else if key == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0);
+                content_length = val.parse::<usize>().unwrap_or(usize::MAX);
             }
         }
     }
@@ -445,8 +555,15 @@ async fn handle_connection(
              Content-Length: 0\r\n\
              Connection: close\r\n\r\n"
         );
-        stream.write_all(resp.as_bytes()).await?;
-        return stream.flush().await;
+        return match tokio::time::timeout(IO_TIMEOUT, async {
+            stream.write_all(resp.as_bytes()).await?;
+            stream.flush().await
+        })
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out")),
+        };
     }
 
     if !method.eq_ignore_ascii_case("POST") {
@@ -456,12 +573,23 @@ async fn handle_connection(
     if content_length > MAX_REQUEST_BYTES {
         return send_json(&mut stream, 413, "Payload Too Large", cors_origin.as_deref(), r#"{"error":"payload_too_large"}"#).await;
     }
-    while buf.len() < header_end + content_length {
-        let n = stream.read(&mut temp).await?;
-        if n == 0 {
-            break;
+    let body_read = tokio::time::timeout(IO_TIMEOUT, async {
+        while buf.len() < header_end + content_length {
+            let n = stream.read(&mut temp).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&temp[..n]);
         }
-        buf.extend_from_slice(&temp[..n]);
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
+    match body_read {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return send_json(&mut stream, 408, "Request Timeout", cors_origin.as_deref(), r#"{"error":"request_timeout"}"#).await;
+        }
     }
     let body_slice = &buf[header_end..buf.len().min(header_end + content_length)];
     let parsed: serde_json::Value = match serde_json::from_slice(body_slice) {
@@ -471,15 +599,15 @@ async fn handle_connection(
         }
     };
     let challenge = parsed.get("challenge").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    if challenge.is_empty() || challenge.len() > 2048 {
+    if challenge.is_empty() || challenge.len() > 2048 || has_ascii_control(&challenge) {
         return send_json(&mut stream, 400, "Bad Request", cors_origin.as_deref(), r#"{"error":"invalid_challenge"}"#).await;
     }
     let network_id = parsed.get("network_id").and_then(|v| v.as_str()).map(|s| s.trim());
-    let Some((_, cmd_tx, pending)) = resolve_active_attest(&hub, network_id).await else {
+    let Some((_, cmd_tx, pending, last_fr)) = resolve_active_attest(&hub, network_id).await else {
         return send_json(&mut stream, 503, "Service Unavailable", cors_origin.as_deref(), r#"{"error":"vpn_disconnected"}"#).await;
     };
 
-    match request_attestation_with_retry(&cmd_tx, &pending, &challenge).await {
+    match request_attestation_with_retry(&cmd_tx, &pending, &last_fr, &challenge).await {
         Ok(resp) if resp.ok && resp.attestation.is_some() => {
             let body = serde_json::json!({
                 "ok": true,
@@ -528,8 +656,15 @@ async fn send_json(
          Connection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(resp.as_bytes()).await?;
-    stream.flush().await
+    match tokio::time::timeout(IO_TIMEOUT, async {
+        stream.write_all(resp.as_bytes()).await?;
+        stream.flush().await
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out")),
+    }
 }
 
 #[cfg(test)]
@@ -567,12 +702,116 @@ mod tests {
         assert!(!is_valid_return_to("https://evil.com/oauth/authorize/complete", "https://api.wirebeam.io"));
         assert!(!is_valid_return_to("https://app.wirebeam.io/other", "https://api.wirebeam.io"));
         assert!(!is_valid_return_to("https://app.wirebeam.io/oauth/authorize/complete#frag", "https://api.wirebeam.io"));
+        assert!(!is_valid_return_to("https://app.wirebeam.io/oauth/authorize/complete?x=1", "https://api.wirebeam.io"));
+        assert!(!is_valid_return_to("https://user:pass@app.wirebeam.io/oauth/authorize/complete", "https://api.wirebeam.io"));
+        assert!(!is_valid_return_to("https://app.wirebeam.io/oauth/authorize/co\r\nmplete", "https://api.wirebeam.io"));
+        assert!(!is_valid_return_to("https://app.wirebeam.io/oauth/authorize/complete\nX-Injected: 1", "https://api.wirebeam.io"));
+        assert!(!is_valid_return_to("https://app.wirebeam.io/oauth/authorize/co\tmplete", "https://api.wirebeam.io"));
+        assert!(!is_valid_return_to("https://app.wirebeam.io/oauth/authorize/complete\x7f", "https://api.wirebeam.io"));
+    }
+
+    async fn send_raw_attest_request(hub: AttestHub, peer_ip: IpAddr, req: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_connection_with_peer(stream, peer_ip, hub, "https://api.wirebeam.io")
+                .await
+                .unwrap();
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        let mut tmp = [0u8; 4096];
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match client.read(&mut tmp).await {
+                    Ok(0) => break,
+                    Ok(n) => resp.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !resp.is_empty() => {
+                        break;
+                    }
+                    Err(e) => panic!("unexpected read error: {e}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        srv.await.unwrap();
+        String::from_utf8_lossy(&resp).to_string()
+    }
+
+    #[tokio::test]
+    async fn handle_connection_blocks_crlf_origin_methods_and_non_loopback() {
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+
+        // CRLF injection via percent-encoded return_to MUST be rejected with 403.
+        let crlf_req = "GET /authorize?challenge=c1&return_to=https%3A%2F%2Fapp.wirebeam.io%2Foauth%2Fauthorize%2Fco%0d%0amplete HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, crlf_req).await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(!resp.contains("Location:"));
+
+        // Existing query string in return_to rejected with 403.
+        let qs_req = "GET /authorize?challenge=c1&return_to=https%3A%2F%2Fapp.wirebeam.io%2Foauth%2Fauthorize%2Fcomplete%3Fx%3D1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, qs_req).await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Valid GET /authorize when disconnected redirects cleanly using canonical URL.
+        let ok_auth = "GET /authorize?challenge=c1&return_to=https%3A%2F%2Fapp.wirebeam.io%2Foauth%2Fauthorize%2Fcomplete HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, ok_auth).await;
+        assert!(resp.starts_with("HTTP/1.1 302 Found"));
+        assert!(resp.contains("Location: https://app.wirebeam.io/oauth/authorize/complete?error=vpn_disconnected\r\n"));
+
+        // Non-loopback peer IP rejected with 403.
+        let resp = send_raw_attest_request(
+            new_attest_hub(),
+            "203.0.113.9".parse().unwrap(),
+            ok_auth,
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Missing Origin on POST /attest -> 403.
+        let no_origin = "POST /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, no_origin).await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // OPTIONS preflight -> 204.
+        let opt_req = "OPTIONS /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.wirebeam.io\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, opt_req).await;
+        assert!(resp.starts_with("HTTP/1.1 204 No Content"));
+
+        // GET /attest -> 405.
+        let get_req = "GET /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.wirebeam.io\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, get_req).await;
+        assert!(resp.starts_with("HTTP/1.1 405 Method Not Allowed"));
+
+        // Oversized Content-Length -> 413.
+        let big_req = "POST /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.wirebeam.io\r\nContent-Length: 999999\r\n\r\n{}";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, big_req).await;
+        assert!(resp.starts_with("HTTP/1.1 413 Payload Too Large"));
+
+        // Malformed JSON -> 400.
+        let bad_json = "POST /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.wirebeam.io\r\nContent-Length: 3\r\n\r\n{no";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, bad_json).await;
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"));
+
+        // Valid JSON while disconnected -> 503.
+        let body = r#"{"challenge":"abc"}"#;
+        let disc_req = format!(
+            "POST /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.wirebeam.io\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, &disc_req).await;
+        assert!(resp.starts_with("HTTP/1.1 503 Service Unavailable"));
+        assert!(resp.contains("vpn_disconnected"));
     }
 
     #[tokio::test]
     async fn attest_retries_with_force_reconnect_after_timeout() {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let last_fr: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let pending_clone = Arc::clone(&pending);
 
         let driver = tokio::spawn(async move {
@@ -604,6 +843,7 @@ mod tests {
         let res = request_attestation_with_timeouts(
             &cmd_tx,
             &pending,
+            &last_fr,
             "chal_1",
             Duration::from_millis(50),
             Duration::from_millis(500),
@@ -614,5 +854,34 @@ mod tests {
         let resp = res.expect("retry should succeed");
         assert!(resp.ok);
         assert_eq!(resp.attestation.as_deref(), Some("att_tok"));
+
+        // Duplicate in-flight challenge is rejected rather than overwriting existing waiter.
+        let (tx_existing, _rx_existing) = oneshot::channel();
+        pending.lock().await.insert("dup_chal".into(), tx_existing);
+        let dup_res = request_attestation_with_timeouts(
+            &cmd_tx,
+            &pending,
+            &last_fr,
+            "dup_chal",
+            Duration::from_millis(20),
+            Duration::from_millis(20),
+        )
+        .await;
+        assert_eq!(dup_res.unwrap_err(), "challenge_in_flight");
+
+        // Second ForceReconnect inside cooldown window is suppressed.
+        let (cmd_tx2, mut cmd_rx2) = mpsc::channel(8);
+        let res2 = request_attestation_with_timeouts(
+            &cmd_tx2,
+            &pending,
+            &last_fr,
+            "chal_2",
+            Duration::from_millis(20),
+            Duration::from_millis(20),
+        )
+        .await;
+        assert_eq!(res2.unwrap_err(), "timeout_or_disconnected");
+        assert!(matches!(cmd_rx2.recv().await, Some(ControlCommand::RequestAttestation { .. })));
+        assert!(matches!(cmd_rx2.recv().await, Some(ControlCommand::RequestAttestation { .. })));
     }
 }

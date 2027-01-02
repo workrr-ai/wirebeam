@@ -12,4 +12,4 @@ write_files:
 
 runcmd:
   - sysctl --system
-  - curl -fsSL https://wirebeam.io/exit.sh | sh -s -- <WIREBEAM_JOIN_TOKEN>
+  - sh -eu -c 'TMP="$(mktemp)"; trap "rm -f \"$TMP\"" EXIT; curl --proto "=https" --tlsv1.2 -fsSL https://wirebeam.io/exit.sh -o "$TMP"; WIREBEAM_AUTH_KEY="<WIREBEAM_JOIN_TOKEN>" sh "$TMP"'

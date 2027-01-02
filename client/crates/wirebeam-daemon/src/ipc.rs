@@ -7,6 +7,7 @@ use wirebeam_core::state::MeshState;
 pub const ROOT_SOCKET_PATH: &str = "/var/run/wirebeam/daemon.sock";
 #[allow(dead_code)]
 pub const MAX_IPC_LINE_BYTES: usize = 65_536;
+pub const MAX_CONCURRENT_IPC_CONNS: usize = 32;
 #[allow(dead_code)]
 pub const IPC_AUTH_PREFIX: &str = "AUTH ";
 
@@ -29,8 +30,12 @@ pub fn write_ipc_token(token: &str) -> std::io::Result<()> {
     drop(f);
     #[cfg(target_os = "windows")]
     {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let icacls = std::path::PathBuf::from(sys_root)
+            .join("System32")
+            .join("icacls.exe");
         let path_str = path.to_string_lossy().into_owned();
-        let _ = std::process::Command::new("icacls")
+        let status = std::process::Command::new(&icacls)
             .args([
                 &path_str,
                 "/inheritance:r",
@@ -40,13 +45,31 @@ pub fn write_ipc_token(token: &str) -> std::io::Result<()> {
                 "*S-1-5-32-544:(F)",
             ])
             .status();
+        let ok = matches!(status, Ok(s) if s.success());
+        if !ok {
+            let _ = std::fs::remove_file(&path);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Failed to apply restrictive Windows ACL to IPC token file",
+            ));
+        }
         if let Ok(user) = std::env::var("USERNAME") {
             let trimmed = user.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty()
+                && !trimmed.starts_with('-')
+                && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
                 let grant = format!("{trimmed}:(R)");
-                let _ = std::process::Command::new("icacls")
+                let u_status = std::process::Command::new(&icacls)
                     .args([&path_str, "/grant:r", &grant])
                     .status();
+                if !matches!(u_status, Ok(s) if s.success()) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Failed to grant current user read access to IPC token file",
+                    ));
+                }
             }
         }
     }

@@ -139,7 +139,8 @@ pub unsafe extern "C" fn wirebeam_tunnel_start_fd(
 /// Returns null on failure; caller must later pass non-null handles to `wirebeam_tunnel_stop`.
 /// # Safety
 /// `config_json` and optional `exit_node` must be valid null-terminated UTF-8 C strings.
-/// `on_packet` must remain valid and thread-safe until `wirebeam_tunnel_stop` returns.
+/// `on_packet` must remain valid and thread-safe until `wirebeam_tunnel_stop` returns,
+/// and must not synchronously call `wirebeam_tunnel_stop` on the same handle.
 #[no_mangle]
 pub unsafe extern "C" fn wirebeam_tunnel_start_callbacks(
     config_json: *const c_char,
@@ -219,6 +220,7 @@ pub unsafe extern "C" fn wirebeam_tunnel_status_json(handle: *mut WirebeamTunnel
 }
 
 /// Stops and releases a running `WirebeamTunnel` handle. Safe against double-stop.
+/// Blocks until any in-flight `on_packet` callback returns and prevents future invocations.
 /// # Safety
 /// `handle` must be null or returned by `wirebeam_tunnel_start_*`.
 #[no_mangle]

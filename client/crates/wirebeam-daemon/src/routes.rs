@@ -208,13 +208,148 @@ pub fn exit_node_route_delete_commands(iface: &str) -> Vec<Vec<String>> {
     }
 }
 
-fn is_external_routable_ipv4(ip: Ipv4Addr) -> bool {
+pub fn is_external_routable_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+    let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+    let is_reserved = o[0] >= 240;
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_broadcast()
         || ip.is_unspecified()
-        || ip.is_multicast())
+        || ip.is_multicast()
+        || is_cgnat
+        || is_benchmark
+        || is_reserved)
+}
+
+pub fn exit_node_ipv6_killswitch_commands() -> Vec<Vec<String>> {
+    if cfg!(target_os = "linux") {
+        vec![vec![
+            "ip".into(),
+            "-6".into(),
+            "route".into(),
+            "replace".into(),
+            "blackhole".into(),
+            "2000::/3".into(),
+        ]]
+    } else if cfg!(target_os = "windows") {
+        vec![vec![
+            "netsh".into(),
+            "interface".into(),
+            "ipv6".into(),
+            "add".into(),
+            "route".into(),
+            "2000::/3".into(),
+            "1".into(),
+            "store=active".into(),
+        ]]
+    } else {
+        vec![vec![
+            "route".into(),
+            "-n".into(),
+            "add".into(),
+            "-inet6".into(),
+            "-net".into(),
+            "2000::/3".into(),
+            "::1".into(),
+            "-reject".into(),
+        ]]
+    }
+}
+
+pub fn exit_node_ipv6_killswitch_delete_commands() -> Vec<Vec<String>> {
+    if cfg!(target_os = "linux") {
+        vec![vec![
+            "ip".into(),
+            "-6".into(),
+            "route".into(),
+            "del".into(),
+            "blackhole".into(),
+            "2000::/3".into(),
+        ]]
+    } else if cfg!(target_os = "windows") {
+        vec![vec![
+            "netsh".into(),
+            "interface".into(),
+            "ipv6".into(),
+            "delete".into(),
+            "route".into(),
+            "2000::/3".into(),
+            "1".into(),
+            "store=active".into(),
+        ]]
+    } else {
+        vec![vec![
+            "route".into(),
+            "-n".into(),
+            "delete".into(),
+            "-inet6".into(),
+            "-net".into(),
+            "2000::/3".into(),
+        ]]
+    }
+}
+
+pub fn should_enable_exit_ipv6_killswitch() -> bool {
+    !matches!(
+        std::env::var("WIREBEAM_EXIT_IPV6_KILLSWITCH")
+            .ok()
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("0" | "false" | "off")
+    )
+}
+
+pub fn apply_exit_node_ipv6_killswitch(dry_run: bool) -> bool {
+    if !should_enable_exit_ipv6_killswitch() {
+        return false;
+    }
+    let mut ok = true;
+    for cmd in exit_node_ipv6_killswitch_commands() {
+        ok &= run_cmd(&cmd, dry_run, "exit-node ipv6 kill-switch add");
+    }
+    ok
+}
+
+pub fn cleanup_exit_node_ipv6_killswitch(dry_run: bool) {
+    for cmd in exit_node_ipv6_killswitch_delete_commands() {
+        run_cmd(&cmd, dry_run, "exit-node ipv6 kill-switch cleanup");
+    }
+}
+
+pub fn apply_bypass_host_routes(ips: &[Ipv4Addr], dry_run: bool) -> Vec<Ipv4Addr> {
+    let mut unique = Vec::new();
+    for &ip in ips {
+        if is_external_routable_ipv4(ip) && !unique.contains(&ip) {
+            unique.push(ip);
+        }
+    }
+    if unique.is_empty() {
+        return unique;
+    }
+    if let Some((gw, wan_iface)) = if dry_run {
+        Some(("192.0.2.1".to_string(), "eth0".to_string()))
+    } else {
+        detect_default_gateway()
+    } {
+        for &ip in &unique {
+            let cmd = bypass_route_add_cmd(ip, &gw, &wan_iface);
+            run_cmd(&cmd, dry_run, "exit-node bypass add");
+        }
+    } else {
+        eprintln!("Warning: could not detect default gateway for exit-node bypass routes.");
+    }
+    unique
+}
+
+pub fn cleanup_bypass_host_routes(ips: &[Ipv4Addr], dry_run: bool) {
+    for &ip in ips {
+        let cmd = bypass_route_del_cmd(ip);
+        run_cmd(&cmd, dry_run, "exit-node bypass cleanup");
+    }
 }
 
 fn bypass_route_add_cmd(ip: Ipv4Addr, gw: &str, wan_iface: &str) -> Vec<String> {
@@ -260,15 +395,25 @@ fn bypass_route_del_cmd(ip: Ipv4Addr) -> Vec<String> {
     }
 }
 
-fn run_cmd(cmd: &[String], dry_run: bool, label: &str) {
+fn run_cmd(cmd: &[String], dry_run: bool, label: &str) -> bool {
     if cmd.is_empty() {
-        return;
+        return true;
     }
     if dry_run {
         println!("[dry-run] {label}: {}", cmd.join(" "));
-        return;
+        return true;
     }
-    let _ = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status();
+    match std::process::Command::new(&cmd[0]).args(&cmd[1..]).status() {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            eprintln!("Warning: {label} exited with {s}: {}", cmd.join(" "));
+            false
+        }
+        Err(e) => {
+            eprintln!("Warning: {label} failed to execute ({e}): {}", cmd.join(" "));
+            false
+        }
+    }
 }
 
 pub fn apply_mesh_routes(iface: &str, cidr: &str, dry_run: bool) {
@@ -342,25 +487,7 @@ pub fn apply_exit_node_routes(
     bypass_ips: &[Ipv4Addr],
     dry_run: bool,
 ) -> Vec<Ipv4Addr> {
-    let mut unique: Vec<Ipv4Addr> = Vec::new();
-    for &ip in bypass_ips {
-        if is_external_routable_ipv4(ip) && !unique.contains(&ip) {
-            unique.push(ip);
-        }
-    }
-
-    if let Some((gw, wan_iface)) = if dry_run {
-        Some(("192.0.2.1".to_string(), "eth0".to_string()))
-    } else {
-        detect_default_gateway()
-    } {
-        for &ip in &unique {
-            let cmd = bypass_route_add_cmd(ip, &gw, &wan_iface);
-            run_cmd(&cmd, dry_run, "exit-node bypass add");
-        }
-    } else {
-        eprintln!("Warning: could not detect default gateway for exit-node bypass routes.");
-    }
+    let unique = apply_bypass_host_routes(bypass_ips, dry_run);
 
     for cmd in exit_node_route_commands(iface, None) {
         run_cmd(&cmd, dry_run, "exit-node route add");
@@ -372,14 +499,12 @@ pub fn cleanup_exit_node_routes(iface: &str, bypass_ips: &[Ipv4Addr], dry_run: b
     for cmd in exit_node_route_delete_commands(iface) {
         run_cmd(&cmd, dry_run, "exit-node route cleanup");
     }
-    for &ip in bypass_ips {
-        let cmd = bypass_route_del_cmd(ip);
-        run_cmd(&cmd, dry_run, "exit-node bypass cleanup");
-    }
+    cleanup_bypass_host_routes(bypass_ips, dry_run);
 }
 
 fn valid_iface_name(name: &str) -> bool {
     !name.is_empty()
+        && !name.starts_with('-')
         && name.len() <= 32
         && name
             .chars()
@@ -387,7 +512,7 @@ fn valid_iface_name(name: &str) -> bool {
 }
 
 /// Builds the ordered iptables rule definitions for Linux exit-node NAT hosting.
-/// Each tuple is `(action_flag_on_add, rule_args)`. Metadata/loopback DROP rules use `-I`
+/// Each tuple is `(action_flag_on_add, rule_args)`. Metadata/loopback/RFC1918 DROP rules use `-I`
 /// so they always evaluate ahead of `FORWARD -j ACCEPT`.
 #[allow(dead_code)]
 pub fn exit_node_nat_rules(iface: &str, mesh_cidr: &str, wan_iface: &str) -> Vec<(&'static str, Vec<String>)> {
@@ -426,6 +551,42 @@ pub fn exit_node_nat_rules(iface: &str, mesh_cidr: &str, wan_iface: &str) -> Vec
                 iface.into(),
                 "-d".into(),
                 "127.0.0.0/8".into(),
+                "-j".into(),
+                "DROP".into(),
+            ],
+        ),
+        (
+            "-I",
+            vec![
+                "FORWARD".into(),
+                "-i".into(),
+                iface.into(),
+                "-d".into(),
+                "10.0.0.0/8".into(),
+                "-j".into(),
+                "DROP".into(),
+            ],
+        ),
+        (
+            "-I",
+            vec![
+                "FORWARD".into(),
+                "-i".into(),
+                iface.into(),
+                "-d".into(),
+                "172.16.0.0/12".into(),
+                "-j".into(),
+                "DROP".into(),
+            ],
+        ),
+        (
+            "-I",
+            vec![
+                "FORWARD".into(),
+                "-i".into(),
+                iface.into(),
+                "-d".into(),
+                "192.168.0.0/16".into(),
                 "-j".into(),
                 "DROP".into(),
             ],
@@ -580,7 +741,21 @@ mod tests {
         assert!(!is_external_routable_ipv4(Ipv4Addr::new(10, 13, 0, 2)));
         assert!(!is_external_routable_ipv4(Ipv4Addr::new(192, 168, 1, 1)));
         assert!(!is_external_routable_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(!is_external_routable_ipv4(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(!is_external_routable_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(!is_external_routable_ipv4(Ipv4Addr::new(240, 0, 0, 1)));
         assert!(is_external_routable_ipv4(Ipv4Addr::new(1, 1, 1, 1)));
+    }
+
+    #[test]
+    fn rejects_leading_dash_iface_names_and_builds_ipv6_killswitch() {
+        assert!(valid_iface_name("wirebeam0"));
+        assert!(!valid_iface_name("-bad"));
+        assert!(!valid_iface_name(""));
+        let add_cmds = exit_node_ipv6_killswitch_commands();
+        let del_cmds = exit_node_ipv6_killswitch_delete_commands();
+        assert!(!add_cmds.is_empty() && add_cmds[0].iter().any(|t| t == "2000::/3"));
+        assert!(!del_cmds.is_empty() && del_cmds[0].iter().any(|t| t == "2000::/3"));
     }
 
     #[test]
@@ -612,5 +787,12 @@ mod tests {
             .expect("must have FORWARD ACCEPT rule");
         assert!(idx_imds < idx_accept);
         assert!(idx_lo < idx_accept);
+        for cidr in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
+            let idx = rules
+                .iter()
+                .position(|(op, r)| *op == "-I" && r.iter().any(|x| x == cidr) && r.iter().any(|x| x == "DROP"))
+                .expect("must insert RFC 1918 DROP rule");
+            assert!(idx < idx_accept);
+        }
     }
 }

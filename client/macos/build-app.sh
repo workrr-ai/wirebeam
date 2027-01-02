@@ -10,16 +10,36 @@ DMG_STAGE="$OUT_DIR/dmg-stage"
 
 IS_DEV=0
 ARCH="aarch64"
+ARTIFACTS_DIR="${WIREBEAM_OUT_DIR:-}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dev) IS_DEV=1 ;;
     --arch) ARCH="${2:-aarch64}"; shift ;;
     --arch=*) ARCH="${1#--arch=}" ;;
+    --out-dir) ARTIFACTS_DIR="${2:-}"; shift ;;
+    --out-dir=*) ARTIFACTS_DIR="${1#--out-dir=}" ;;
   esac
   shift
 done
 if [ "${WIREBEAM_CHANNEL:-}" = "dev" ]; then
   IS_DEV=1
+fi
+
+if [ "${RELEASE_BUILD:-0}" = "1" ]; then
+  if [ -z "${WIREBEAM_RELEASE_PUBKEY:-}" ]; then
+    echo "RELEASE_BUILD=1 requires WIREBEAM_RELEASE_PUBKEY to be set." >&2
+    exit 1
+  fi
+  if [ -z "${CODESIGN_IDENTITY:-}" ]; then
+    echo "RELEASE_BUILD=1 requires CODESIGN_IDENTITY to be set." >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$ARTIFACTS_DIR" ]; then
+  mkdir -p "$ARTIFACTS_DIR"
+else
+  ARTIFACTS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/wirebeam-artifacts.XXXXXX")"
 fi
 
 case "$ARCH" in
@@ -75,6 +95,7 @@ swiftc -O -target "$SWIFT_TARGET" $SWIFT_FLAGS \
   -framework AppKit \
   -framework SwiftUI \
   -framework CryptoKit \
+  -framework Security \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$APP_DIR/Contents/MacOS/Wirebeam"
 
@@ -85,24 +106,80 @@ test -x "$APP_DIR/Contents/MacOS/wirebeam-cli"
 test -x "$APP_DIR/Contents/MacOS/wirebeam-daemon"
 ls -la "$APP_DIR/Contents/MacOS/"
 
-echo "4) Ad-hoc signing Wirebeam.app..."
-codesign --force --deep --sign - "$APP_DIR"
+echo "4) Signing Wirebeam.app..."
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR/Contents/MacOS/wirebeam-cli"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR/Contents/MacOS/wirebeam-daemon"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR/Contents/MacOS/Wirebeam"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR"
+  codesign --verify --strict --deep "$APP_DIR"
+else
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/wirebeam-cli"
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/wirebeam-daemon"
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/Wirebeam"
+  codesign --force --sign - "$APP_DIR"
+fi
 
-echo "5) Packaging tarball and DMG..."
+submit_notary() {
+  _target="$1"
+  if [ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]; then
+    xcrun notarytool submit "$_target" --keychain-profile "$NOTARY_KEYCHAIN_PROFILE" --wait
+  elif [ -n "${NOTARY_KEY_PATH:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER_ID:-}" ]; then
+    xcrun notarytool submit "$_target" \
+      --key "$NOTARY_KEY_PATH" \
+      --key-id "$NOTARY_KEY_ID" \
+      --issuer "$NOTARY_ISSUER_ID" \
+      --wait
+  elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+    xcrun notarytool submit "$_target" \
+      --apple-id "$APPLE_ID" \
+      --team-id "$APPLE_TEAM_ID" \
+      --password "$APPLE_APP_PASSWORD" \
+      --wait
+  else
+    return 1
+  fi
+}
+
+SHOULD_NOTARIZE=0
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+  if [ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ] \
+    || { [ -n "${NOTARY_KEY_PATH:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER_ID:-}" ]; } \
+    || { [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; }; then
+    SHOULD_NOTARIZE=1
+  fi
+fi
+
+if [ "$SHOULD_NOTARIZE" -eq 1 ]; then
+  echo "4b) Notarizing and stapling Wirebeam.app..."
+  APP_ZIP="$OUT_DIR/Wirebeam.zip"
+  ditto -c -k --keepParent "$APP_DIR" "$APP_ZIP"
+  submit_notary "$APP_ZIP"
+  xcrun stapler staple "$APP_DIR"
+fi
+
+echo "5) Packaging tarball and DMG into $ARTIFACTS_DIR..."
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/Wirebeam.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-TAR_PATH="/tmp/${PREFIX}wirebeam-${RUST_TARGET}.tar.gz"
-SHA_PATH="/tmp/${PREFIX}wirebeam-${RUST_TARGET}.sha256"
-DMG_PATH="/tmp/${PREFIX}Wirebeam-${RUST_TARGET}.dmg"
+TAR_PATH="$ARTIFACTS_DIR/${PREFIX}wirebeam-${RUST_TARGET}.tar.gz"
+SHA_PATH="$ARTIFACTS_DIR/${PREFIX}wirebeam-${RUST_TARGET}.sha256"
+DMG_PATH="$ARTIFACTS_DIR/${PREFIX}Wirebeam-${RUST_TARGET}.dmg"
 
 tar -czf "$TAR_PATH" \
   -C "$OUT_DIR" Wirebeam.app \
   -C "$CLIENT_DIR/target/$RUST_TARGET/release" wirebeam wirebeam-daemon
 shasum -a 256 "$TAR_PATH" > "$SHA_PATH"
 
-rm -f "$DMG_PATH"
-hdiutil create -volname "$VOL_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+TMP_DMG="$OUT_DIR/${PREFIX}Wirebeam-${RUST_TARGET}.dmg"
+hdiutil create -volname "$VOL_NAME" -srcfolder "$DMG_STAGE" -format UDZO "$TMP_DMG"
+mv -f "$TMP_DMG" "$DMG_PATH"
 
-ls -lh "$TAR_PATH" "$DMG_PATH"
+if [ "$SHOULD_NOTARIZE" -eq 1 ]; then
+  echo "5b) Notarizing and stapling DMG..."
+  submit_notary "$DMG_PATH"
+  xcrun stapler staple "$DMG_PATH"
+fi
+
+ls -lh "$TAR_PATH" "$SHA_PATH" "$DMG_PATH"

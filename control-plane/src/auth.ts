@@ -21,6 +21,17 @@ export function readJwtSecret(env: Env): string {
   throw new Error("JWT_SECRET is not configured (minimum 32 characters).");
 }
 
+/** Returns current + optional previous JWT secrets for zero-downtime key rotation verification. */
+export function readJwtSecrets(env: Env): string[] {
+  const current = readJwtSecret(env);
+  const secrets = [current];
+  const prev = (env as unknown as Record<string, unknown>).JWT_SECRET_PREVIOUS;
+  if (typeof prev === "string" && prev.length >= 32 && prev !== current) {
+    secrets.push(prev);
+  }
+  return secrets;
+}
+
 export function extractCookieToken(request: Request, cookieName: string): string | null {
   const cookieHeader = request.headers.get("cookie");
   if (!cookieHeader) return null;
@@ -46,10 +57,6 @@ export function extractBearerTokenWithSource(request: Request): { token: string;
   return null;
 }
 
-export function extractBearerToken(request: Request): string | null {
-  return extractBearerTokenWithSource(request)?.token ?? null;
-}
-
 function isAllowedOrigin(origin: string, requestUrl: string, env: Env): boolean {
   let originNorm: string;
   try {
@@ -73,50 +80,85 @@ function isAllowedOrigin(origin: string, requestUrl: string, env: Env): boolean 
   return false;
 }
 
+export function verifyCookieCsrf(
+  request: Request,
+  env: Env,
+  opts?: { requireOriginOrSameOriginFetchSite?: boolean },
+): void {
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site" || secFetchSite === "same-site") {
+    throw new CsrfOriginError();
+  }
+  const origin = request.headers.get("origin");
+  if (origin) {
+    if (!isAllowedOrigin(origin, request.url, env)) {
+      throw new CsrfOriginError();
+    }
+    return;
+  }
+  if (opts?.requireOriginOrSameOriginFetchSite && secFetchSite !== "same-origin") {
+    throw new CsrfOriginError();
+  }
+}
+
 export async function authenticateRequest(request: Request, env: Env): Promise<AuthClaims | null> {
   const extracted = extractBearerTokenWithSource(request);
   if (!extracted) return null;
 
-  // SC-15: Protect cookie-authenticated state-changing requests against CSRF via Origin check.
+  // SC-15 / 0.11 / 6.12: Protect cookie-authenticated state-changing requests against CSRF.
   if (extracted.source === "cookie") {
     const method = request.method.toUpperCase();
     if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-      const origin = request.headers.get("origin");
-      if (origin && !isAllowedOrigin(origin, request.url, env)) {
-        throw new CsrfOriginError();
-      }
+      verifyCookieCsrf(request, env, { requireOriginOrSameOriginFetchSite: true });
     }
   }
 
   let claims: AuthClaims | null;
   try {
-    claims = await verifyJwt<AuthClaims>(extracted.token, readJwtSecret(env));
+    claims = await verifyJwt<AuthClaims>(extracted.token, readJwtSecrets(env));
   } catch {
     return null;
   }
   if (!claims || typeof claims.sub !== "string" || !claims.scope) return null;
 
-  try {
-    if (claims.scope === "user" && typeof claims.tv === "number") {
-      const row = await env.DB.prepare("SELECT token_version FROM users WHERE id = ?")
+  // 6.3 / 0.16 / 5.11: Fail closed — require numeric tv claim and combine token_version + suspension check in one JOIN.
+  if (
+    claims.scope === "user" ||
+    claims.scope === "stream" ||
+    claims.scope === "tunnel" ||
+    claims.scope === "tunnel_handoff"
+  ) {
+    if (typeof claims.tv !== "number" || !Number.isInteger(claims.tv)) return null;
+    let row: { token_version: number; sub_status: string | null } | null;
+    try {
+      row = await env.DB.prepare(
+        `SELECT u.token_version, s.status AS sub_status
+         FROM users u
+         LEFT JOIN subscriptions s ON s.user_id = u.id
+         WHERE u.id = ?`,
+      )
         .bind(claims.sub)
-        .first<{ token_version: number }>();
-      if (!row || row.token_version !== claims.tv) return null;
+        .first<{ token_version: number; sub_status: string | null }>();
+    } catch {
+      return null;
     }
-  } catch {
-    return null;
-  }
-
-  // SC-03: Enforce account suspension centrally for all authenticated scopes.
-  if (claims.scope === "user" || claims.scope === "stream") {
-    if (await isUserSuspended(env.DB, claims.sub)) {
+    if (!row || row.token_version !== claims.tv) return null;
+    if (row.sub_status === "suspended") {
       throw new AccountSuspendedError();
     }
-  } else if (claims.scope === "device" && claims.network_id) {
-    const net = await env.DB.prepare("SELECT owner_user_id FROM networks WHERE id = ?")
-      .bind(claims.network_id)
-      .first<{ owner_user_id: string }>();
-    if (net && (await isUserSuspended(env.DB, net.owner_user_id))) {
+  } else if (claims.scope === "device") {
+    if (claims.network_id) {
+      const row = await env.DB.prepare(
+        `SELECT
+           (SELECT status FROM subscriptions WHERE user_id = ?) AS user_status,
+           (SELECT s.status FROM networks n JOIN subscriptions s ON s.user_id = n.owner_user_id WHERE n.id = ?) AS owner_status`,
+      )
+        .bind(claims.sub, claims.network_id)
+        .first<{ user_status: string | null; owner_status: string | null }>();
+      if (row?.user_status === "suspended" || row?.owner_status === "suspended") {
+        throw new AccountSuspendedError();
+      }
+    } else if (await isUserSuspended(env.DB, claims.sub)) {
       throw new AccountSuspendedError();
     }
   }
@@ -125,19 +167,14 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
 }
 
 export async function mintUserJwt(userId: string, env: Env, ttlSeconds = 60 * 60 * 24 * 7): Promise<string> {
-  let tokenVersion = 1;
-  try {
-    const row = await env.DB.prepare("SELECT token_version FROM users WHERE id = ?")
-      .bind(userId)
-      .first<{ token_version: number }>();
-    if (row && typeof row.token_version === "number") {
-      tokenVersion = row.token_version;
-    }
-  } catch {
-    // Default to 1 if lookup fails during isolated unit tests.
+  const row = await env.DB.prepare("SELECT token_version FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ token_version: number }>();
+  if (!row || typeof row.token_version !== "number") {
+    throw new Error("Cannot mint session token for missing user.");
   }
   return signJwt(
-    { sub: userId, scope: "user" as const, tv: tokenVersion },
+    { sub: userId, scope: "user" as const, tv: row.token_version },
     readJwtSecret(env),
     ttlSeconds,
   );
@@ -163,8 +200,14 @@ export async function mintStreamTicket(
   env: Env,
   ttlSeconds = 30,
 ): Promise<string> {
+  const row = await env.DB.prepare("SELECT token_version FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ token_version: number }>();
+  if (!row || typeof row.token_version !== "number") {
+    throw new Error("Cannot mint stream ticket for missing user.");
+  }
   return signJwt(
-    { sub: userId, scope: "stream" as const, network_id: networkId },
+    { sub: userId, scope: "stream" as const, network_id: networkId, tv: row.token_version },
     readJwtSecret(env),
     ttlSeconds,
   );
@@ -219,12 +262,17 @@ export async function createMagicLink(
   const now = Date.now();
   const expiresAt = now + ttlSeconds * 1000;
 
-  await db
-    .prepare(
-      "INSERT INTO magic_links (token_hash, email, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(tokenHash, normalizedEmail, codeHash, expiresAt, now)
-    .run();
+  // Invalidate previous unused codes/links for this email so old codes cannot be reused.
+  await db.batch([
+    db
+      .prepare("UPDATE magic_links SET used_at = ? WHERE email = ? AND used_at IS NULL")
+      .bind(now, normalizedEmail),
+    db
+      .prepare(
+        "INSERT INTO magic_links (token_hash, email, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .bind(tokenHash, normalizedEmail, codeHash, expiresAt, now),
+  ]);
 
   return { raw_token: rawToken, code, expires_at: expiresAt };
 }
@@ -257,29 +305,31 @@ export async function consumeMagicLinkByCode(
   const now = Date.now();
   const latest = await db
     .prepare(
-      `SELECT token_hash, email, code_hash, expires_at, used_at, failed_attempts
+      `SELECT token_hash
        FROM magic_links
        WHERE email = ? AND used_at IS NULL AND expires_at > ?
        ORDER BY created_at DESC LIMIT 1`,
     )
     .bind(normalizedEmail, now)
-    .first<{
-      token_hash: string;
-      email: string;
-      code_hash: string | null;
-      expires_at: number;
-      used_at: number | null;
-      failed_attempts: number;
-    }>();
+    .first<{ token_hash: string }>();
 
-  if (!latest || latest.failed_attempts >= 5) return null;
+  if (!latest) return null;
+
+  // Atomically reserve/increment failed_attempts BEFORE verifying code_hash so concurrent guesses cannot bypass lockout.
+  const attempt = await db
+    .prepare(
+      `UPDATE magic_links
+       SET failed_attempts = failed_attempts + 1
+       WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND failed_attempts < 5
+       RETURNING token_hash, email, code_hash`,
+    )
+    .bind(latest.token_hash, now)
+    .first<{ token_hash: string; email: string; code_hash: string | null }>();
+
+  if (!attempt || !attempt.code_hash) return null;
 
   const codeHash = await sha256Hex(`${normalizedEmail}:${cleanedCode}`);
-  if (!latest.code_hash || !constantTimeEqual(latest.code_hash, codeHash)) {
-    await db
-      .prepare("UPDATE magic_links SET failed_attempts = failed_attempts + 1 WHERE token_hash = ?")
-      .bind(latest.token_hash)
-      .run();
+  if (!(await constantTimeEqual(attempt.code_hash, codeHash))) {
     return null;
   }
 
@@ -287,10 +337,10 @@ export async function consumeMagicLinkByCode(
     .prepare(
       `UPDATE magic_links
        SET used_at = ?
-       WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND failed_attempts < 5
+       WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
        RETURNING email`,
     )
-    .bind(now, latest.token_hash, now)
+    .bind(now, attempt.token_hash, now)
     .first<{ email: string }>();
 
   return updated?.email ?? null;

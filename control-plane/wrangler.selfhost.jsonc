@@ -7,7 +7,20 @@
   "assets": {
     "directory": "public",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/v1/*", "/health", "/auth/*", "/agents/*", "/releases/*", "/.well-known/openid-configuration", "/.well-known/jwks.json", "/oauth/*"]
+    "run_worker_first": ["/v1/*", "/health", "/ready", "/auth/*", "/invites/*", "/releases/*", "/.well-known/openid-configuration", "/.well-known/jwks.json", "/oauth/*"]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
   },
   "d1_databases": [
     {
@@ -44,11 +57,11 @@
     "ALLOW_DEV_AUTH": "false"
     // Optional: set one or more comma-separated wildcard domains for HTTPS edge tunnels
     // "TUNNEL_BASE_DOMAINS": "tunnels.example.com"
+  },
+  "triggers": {
+    "crons": ["0 3 * * *"]
   }
-  // Optional bindings & triggers (uncomment only what you need):
-  // "ai": {
-  //   "binding": "AI"
-  // },
+  // Optional bindings (uncomment only what you need):
   // "send_email": [
   //   {
   //     "name": "EMAIL"
@@ -56,12 +69,13 @@
   // ],
   // "ratelimits": [
   //   {
-  //     "name": "RATE_LIMITER",
+  //     "name": "AUTH_LIMITER",
   //     "namespace_id": "1001",
   //     "simple": { "limit": 60, "period": 60 }
   //   }
   // ],
-  // "triggers": {
-  //   "crons": ["0 3 * * *"]
-  // }
+  // Optional vars:
+  // "PUBLIC_BASE_URL": "https://wirebeam.example.com",
+  // "EMAIL_FROM": "login@example.com",
+  // "EMAIL_REPLY_TO": "support@example.com"
 }

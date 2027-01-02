@@ -13,7 +13,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://wirebeam.io/images/og-wirebeam.png" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <script>try{var t=localStorage.getItem("wb_theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;}catch(e){}</script>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -39,7 +39,7 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.4-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
               <span>GitHub</span>
             </a>
-            <a class="btn ghost sm ava-trigger hidden" href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=help" data-hosted-ava data-workrr="help"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
+            <a class="btn ghost sm ava-trigger hidden" href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=help" target="_blank" rel="noopener noreferrer" data-hosted-ava data-workrr="help"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
             <button class="btn ghost sm" data-open-auth="signin">Sign in</button>
             <button class="btn primary sm" data-open-auth="start">Start free</button>
           </div>
@@ -642,7 +642,7 @@
             <p id="page-subtitle" class="muted"></p>
           </div>
           <div class="row gap" style="align-items:center;">
-            <a href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=support" id="topbar-ava-btn" class="topbar-support-btn ava-trigger hidden" data-hosted-ava data-workrr="support" title="Ask Ava for help or contact support"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
+            <a href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=support" target="_blank" rel="noopener noreferrer" id="topbar-ava-btn" class="topbar-support-btn ava-trigger hidden" data-hosted-ava data-workrr="support" title="Ask Ava for help or contact support"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
             <button type="button" id="topbar-support-btn" class="topbar-support-btn" data-tab="docs" title="Docs, guides &amp; support">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="m4.93 4.93 4.24 4.24M14.83 9.17l4.24-4.24M14.83 14.83l4.24 4.24M9.17 14.83l-4.24 4.24"/></svg>
               <span>Support</span>
@@ -753,12 +753,36 @@
                 <button type="button" class="chip" data-device-filter="online">Online</button>
                 <button type="button" class="chip" data-device-filter="offline">Offline</button>
                 <button type="button" class="chip" data-device-filter="pending">Pending</button>
+                <button type="button" class="chip" data-device-filter="quarantined">Quarantined</button>
+                <button type="button" class="chip" data-device-filter="expiring">Expiring &lt;14d</button>
+              </div>
+            </div>
+            <div id="fleet-version-strip" class="fleet-version-strip hidden"></div>
+            <div id="devices-bulk-bar" class="bulk-action-bar hidden" role="region" aria-label="Bulk device actions">
+              <span id="bulk-selected-count" class="bulk-count">0 selected</span>
+              <div class="bulk-actions">
+                <button type="button" class="btn sm" data-bulk-action="approve">Approve</button>
+                <button type="button" class="btn sm" data-bulk-action="revoke">Revoke</button>
+                <button type="button" class="btn sm" data-bulk-action="tag_add">Tag…</button>
+                <button type="button" class="btn sm" data-bulk-action="extend_key">Renew Keys</button>
+                <span id="pro-fleet-bulk-slot" style="display:contents"></span>
+                <div class="row-menu">
+                  <button type="button" class="btn sm" id="bulk-export-trigger" aria-haspopup="menu" aria-expanded="false">Export ▾</button>
+                  <div id="bulk-export-menu" class="row-menu-pop hidden" role="menu">
+                    <button type="button" class="row-menu-item" role="menuitem" data-export-format="csv">CSV</button>
+                    <button type="button" class="row-menu-item" role="menuitem" data-export-format="json">JSON</button>
+                    <button type="button" class="row-menu-item" role="menuitem" data-export-format="ssh_config">SSH Config</button>
+                  </div>
+                </div>
+                <button type="button" class="btn sm danger" data-bulk-action="delete">Delete</button>
+                <button type="button" class="btn sm ghost" id="bulk-clear-btn">Clear</button>
               </div>
             </div>
             <div class="table-wrap devices-table-wrap">
               <table class="devices-table">
                 <thead>
                   <tr>
+                    <th class="col-check"><input type="checkbox" id="devices-select-all" aria-label="Select all devices" /></th>
                     <th>Device</th>
                     <th><span class="th-with-tip">Private IP <button type="button" class="tip-btn" aria-label="About Private IP" data-tip-title="Private Mesh IP" data-tip="Assigned automatically from the network subnet (default 10.13.0.0/16). Click any IP badge to copy." data-tip-doc="devices-guide">?</button></span></th>
                     <th><span class="th-with-tip">Status <button type="button" class="tip-btn" aria-label="About Status" data-tip-title="Connection Status" data-tip="Shows whether the device's daemon is currently connected to the live signaling stream." data-tip-doc="troubleshooting">?</button></span></th>
@@ -1028,6 +1052,8 @@
 
         <!-- Wirebeam AI Tab -->
         <div id="pro-panel-ai-slot" style="display:contents"></div>
+        <div id="pro-ipam-slot" style="display:contents"></div>
+        <div id="pro-fleet-settings-slot" style="display:contents"></div>
 
         <!-- Setup Keys Tab -->
         <section id="tab-keys" class="tab-panel hidden">
@@ -1325,7 +1351,7 @@
                 <strong>Need a hand with Wirebeam?</strong>
                 <span class="caption muted">Ask Ava for instant setup &amp; troubleshooting help, or hand off directly to Shawn.</span>
               </div>
-              <a href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=support" class="btn primary sm ava-trigger" data-workrr="support"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
+              <a href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=support" target="_blank" rel="noopener noreferrer" class="btn primary sm ava-trigger" data-workrr="support"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
             </div>
           </div>
           <div id="docs-hub-root"></div>
