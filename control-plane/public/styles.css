@@ -1037,13 +1037,13 @@ html[data-theme="dark"] .beam-text {
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  padding: 13px 28px;
-  margin: 0 -28px 20px;
+  padding: 8px 28px;
+  margin: 0 -28px 14px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.topbar h2 { margin: 0 0 1px; font-size: 1.24rem; letter-spacing: -0.025em; font-weight: 660; }
-.topbar p { margin: 0; font-size: 0.82rem; color: var(--ink-muted); }
+.topbar h2 { margin: 0; font-size: 1.12rem; line-height: 1.2; letter-spacing: -0.025em; font-weight: 660; }
+.topbar p { display: none; }
 
 .tab-panel { display: flex; flex-direction: column; gap: 16px; min-width: 0; max-width: 1240px; }
 .shell .card {
