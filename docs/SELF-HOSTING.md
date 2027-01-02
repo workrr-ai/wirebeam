@@ -325,3 +325,9 @@ Wirebeam's open-source release pipeline (`.github/workflows/release.yml`) suppor
 | `WIREBEAM_ALLOW_CUSTOM_PUBKEY=1` | Explicitly opt in to overriding a compile-time pinned `WIREBEAM_RELEASE_PUBKEY`. |
 | `WIREBEAM_ALLOW_UNSIGNED_UPDATES=1` | Permit unsigned updates (local development/testing only — never use in production). |
 | `WIREBEAM_AUTO_UPDATE=0` | Disable automatic background daemon updates (manual `wirebeam update` still works). |
+
+---
+
+## Coming Soon: Migrate from Hosted to Self-Hosted
+
+- **Migrate to Self-Hosted (Planned):** Guided migration from any Hosted Wirebeam tier (Free, Pro, Fleet, or Enterprise) to a self-hosted Wirebeam control plane — exporting networks, ACLs, DNS/routes, and tunnels, and cleanly re-pointing enrolled clients. Pending end-to-end validation against a Linux self-hosted deployment before release.

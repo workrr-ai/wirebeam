@@ -409,6 +409,7 @@ cd control-plane && npm ci && npm run typecheck && npm run test
 
 ## Roadmap / Future Features
 
+- **Migrate to Self-Hosted (Planned):** Guided migration from any Hosted Wirebeam tier (Free, Pro, Fleet, or Enterprise) to a self-hosted Wirebeam control plane — exporting networks, ACLs, DNS/routes, and tunnels, and cleanly re-pointing enrolled clients. Requires end-to-end testing against a Linux self-hosted deployment before release.
 - **iOS & Android Store Distribution (TODO):** Native SwiftUI (`mobile/ios/`) and Jetpack Compose (`mobile/android/`) companion clients backed by `wirebeam-ffi` compile cleanly today with no paywall, billing, or admin code. Remaining items before public store launch:
   - Apple App Store / TestFlight: register App IDs (`io.wirebeam.app`, `io.wirebeam.app.tunnel`) with Packet Tunnel + App Group entitlements, configure signing, fix iPad orientation / launch screen plist warnings, and submit with a demo `wb_join_...` token.
   - Google Play Store: generate an upload keystore, add `signingConfigs.release` reading env vars, build signed `.aab` (`bundleRelease`), complete the `VpnService` policy declaration, and run internal/closed testing.

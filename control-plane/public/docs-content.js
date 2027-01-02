@@ -726,7 +726,7 @@ export const DOCS_SECTIONS = [
     category: "self-hosting",
     title: "1-Click Self-Host on Cloudflare (MIT)",
     summary: "Deploy the unlimited MIT control plane to your own Cloudflare account with zero VPS servers or Kubernetes.",
-    keywords: "self-host selfhost cloudflare workers d1 r2 durable object wrangler jwt_secret turn_key_id turn_api_token mit open source",
+    keywords: "self-host selfhost cloudflare workers d1 r2 durable object wrangler jwt_secret turn_key_id turn_api_token mit open source migrate",
     render: () => `
       <p class="muted">Run the streamlined homelab control plane (<code>WIREBEAM_EDITION=selfhosted</code>) on your own Cloudflare account with unlimited devices and users—free forever under MIT.</p>
       <h4>Option A: 1-Command Automated Deploy (Recommended)</h4>
@@ -745,6 +745,9 @@ export const DOCS_SECTIONS = [
       <p class="muted"><strong>Included in MIT Self-Hosted Core:</strong> Unlimited users and devices, P2P WireGuard, BeamDNS, visual ACLs &amp; Default-Deny, Static Egress &amp; scoped CIDR routes, Teams &amp; Setup Keys, Alert Webhooks, optional Cloudflare TURN relay, and <strong>HTTPS Edge Tunnels</strong> (set <code>"TUNNEL_BASE_DOMAINS": "tunnels.example.com"</code> and add a wildcard route <code>*.tunnels.example.com/*</code>). <strong>Wirebeam Cloud Pro &amp; Fleet Ops</strong> add App Gate &amp; OIDC SSO, Wirebeam AI, Custom Tunnel Domains, BYO Cloudflare (BYOC), Pro Reports &amp; Audit Logs, and (on Fleet Ops) Quarantine, Auto-Hygiene, IPAM, IaC/GitOps, Scoped API Tokens, Signed Webhooks, and Org-Enforced OIDC SSO. Forks can also pin their own Ed25519 signing key via <code>RELEASE_SIGNING_KEY</code> and <code>WIREBEAM_RELEASE_PUBKEY</code>—see <code>docs/SELF-HOSTING.md</code>.</p>
       <div class="docs-callout tip">
         <strong>Custom Domain:</strong> Add <code>"routes": [{ "pattern": "vpn.example.com", "custom_domain": true }]</code> and update <code>DNS_ROOT_DOMAIN</code> under <code>"vars"</code> in your Wrangler config, then redeploy.
+      </div>
+      <div class="docs-callout">
+        <strong>Coming Soon — Migrate to Self-Hosted:</strong> Guided migration from any Hosted Wirebeam tier (Free, Pro, Fleet, or Enterprise) to a self-hosted control plane is on the roadmap (pending end-to-end testing against a Linux deployment).
       </div>
     `,
   },
