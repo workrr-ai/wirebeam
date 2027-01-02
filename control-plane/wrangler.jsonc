@@ -156,7 +156,7 @@
         "DNS_ROOT_DOMAIN": "dev.wirebeam.io",
         "TUNNEL_BASE_DOMAIN": "dev.wirebeam.app",
         "TUNNEL_BASE_DOMAINS": "dev.wirebeam.app",
-        "ALLOW_DEV_AUTH": "false"
+        "ALLOW_DEV_AUTH": "true"
       }
     }
   }

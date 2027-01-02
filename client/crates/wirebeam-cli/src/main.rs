@@ -1942,6 +1942,9 @@ mod tests {
         assert_eq!(encode_path_segment("tun_123"), "tun_123");
         assert_eq!(encode_path_segment("../admin?x=1#y"), "..%2Fadmin%3Fx%3D1%23y");
         assert_eq!(encode_path_segment("a b/c"), "a%20b%2Fc");
+        #[cfg(windows)]
+        assert!(validate_install_dir(r"C:\Program Files\Wirebeam").is_ok());
+        #[cfg(not(windows))]
         assert!(validate_install_dir("/usr/local/bin").is_ok());
         assert!(validate_install_dir("relative/bin").is_err());
         assert!(validate_install_dir("/usr/../bin").is_err());
