@@ -1095,7 +1095,7 @@
                     <input id="key-label" required placeholder="home-server" />
                   </label>
                   <label>
-                    <span class="label-with-tip">Tags (comma-separated) <button type="button" class="tip-btn" aria-label="About setup key tags" data-tip-title="Setup Key Tags" data-tip="Tags automatically inherited by every device that joins with this key (e.g. server, staging). Used by Access Rules and Wirebeam AI policies." data-tip-doc="setup-keys">?</button></span>
+                    <span class="label-with-tip">Tags <button type="button" class="tip-btn" aria-label="About setup key tags" data-tip-title="Setup Key Tags" data-tip="Tags automatically inherited by every device that joins with this key (e.g. server, staging). Used by Access Rules and Wirebeam AI policies." data-tip-doc="setup-keys">?</button></span>
                     <input id="key-tags" placeholder="server, staging" />
                   </label>
                   <label>
@@ -1538,6 +1538,26 @@
           <div class="row gap end">
             <button type="button" class="btn sm" data-close-modal="egress-route-modal">Cancel</button>
             <button type="submit" class="btn primary sm">Add Route</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="device-tags-modal" class="modal modal-sm">
+      <div class="stack">
+        <div class="row between">
+          <h3 id="device-tags-title" style="margin:0;">Edit device tags</h3>
+          <button type="button" class="btn ghost sm" data-close-modal="device-tags-modal" aria-label="Close">✕</button>
+        </div>
+        <p id="device-tags-subtitle" class="muted" style="margin:0;">Select existing tags or add a new tag.</p>
+        <form id="device-tags-form" class="stack">
+          <label>
+            <span>Tags</span>
+            <input id="device-tags-input" value="" />
+          </label>
+          <div class="row gap end">
+            <button type="button" class="btn sm" data-close-modal="device-tags-modal">Cancel</button>
+            <button type="submit" class="btn primary sm">Save Tags</button>
           </div>
         </form>
       </div>
