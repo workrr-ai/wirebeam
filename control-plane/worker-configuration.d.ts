@@ -6,6 +6,7 @@ interface __BaseEnv_Env {
 	DB: D1Database;
 	ANALYTICS: AnalyticsEngineDataset;
 	AUTH_LIMITER: RateLimit;
+	TURN_LIMITER?: RateLimit;
 	APP_ENV: string;
 	PUBLIC_BASE_URL: string;
 	DNS_ROOT_DOMAIN: string;
@@ -29,6 +30,7 @@ declare namespace Cloudflare {
 		DB: D1Database;
 		ANALYTICS: AnalyticsEngineDataset;
 		AUTH_LIMITER: RateLimit;
+		TURN_LIMITER?: RateLimit;
 		APP_ENV: string;
 		PUBLIC_BASE_URL: string;
 		DNS_ROOT_DOMAIN: string;

@@ -5,11 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Recommended hardening for dedicated unprivileged installs:
+# By default this unit runs as root to support TUN creation, exit-node iptables NAT,
+# and optional low-port bindings. Recommended hardening for dedicated unprivileged installs:
 #   useradd --system --no-create-home --shell /usr/sbin/nologin wirebeam
 #   chown -R wirebeam:wirebeam /var/lib/wirebeam
-# Then uncomment User/Group below (and add CAP_NET_BIND_SERVICE / CAP_NET_RAW
-# to AmbientCapabilities if using port 80 AI proxy, port 53 DNS, or exit-node iptables).
+# Then uncomment User/Group below and add CAP_NET_RAW (and CAP_NET_BIND_SERVICE for port 53/80)
+# to AmbientCapabilities when using exit-node iptables NAT, DNS, or the AI proxy.
 # User=wirebeam
 # Group=wirebeam
 Environment=WIREBEAM_CONFIG_DIR=/var/lib/wirebeam
@@ -17,7 +18,7 @@ ExecStart=/usr/local/bin/wirebeam-daemon
 Restart=always
 RestartSec=3
 AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only

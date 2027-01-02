@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 const CONNTRACK_MAX_ENTRIES: usize = 4096;
 const CONNTRACK_MAX_PER_PEER: usize = 512;
 const CONNTRACK_TCP_TTL: Duration = Duration::from_secs(120);
+const CONNTRACK_TCP_CLOSING_TTL: Duration = Duration::from_secs(10);
 const CONNTRACK_OTHER_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TcpFlowState {
     SynSent,
     Established,
+    Closing,
     NotTcp,
 }
 
@@ -82,9 +84,10 @@ impl ConntrackTable {
         }
     }
 
-    fn ttl_for(protocol: &Protocol) -> Duration {
-        match protocol {
-            Protocol::Tcp => CONNTRACK_TCP_TTL,
+    fn ttl_for_state(protocol: &Protocol, state: TcpFlowState) -> Duration {
+        match (protocol, state) {
+            (Protocol::Tcp, TcpFlowState::Closing) => CONNTRACK_TCP_CLOSING_TTL,
+            (Protocol::Tcp, _) => CONNTRACK_TCP_TTL,
             _ => CONNTRACK_OTHER_TTL,
         }
     }
@@ -166,15 +169,26 @@ impl ConntrackTable {
     }
 
     fn upsert_flow(&mut self, key: FlowKey, state: TcpFlowState, now: Instant) {
+        let quota_peer_ip = key.dst_ip;
+        self.upsert_flow_for_peer(key, state, quota_peer_ip, now);
+    }
+
+    fn upsert_flow_for_peer(
+        &mut self,
+        key: FlowKey,
+        state: TcpFlowState,
+        quota_peer_ip: Ipv4Addr,
+        now: Instant,
+    ) {
         self.evict_expired_front(now);
-        let peer_ip = key.dst_ip;
-        let ttl = Self::ttl_for(&key.protocol);
+        let ttl = Self::ttl_for_state(&key.protocol, state);
 
         if let Some(existing) = self.flows.get_mut(&key) {
+            let peer_ip = existing.peer_ip;
             let gen = self.next_gen;
             self.next_gen = self.next_gen.wrapping_add(1).max(1);
             existing.last_seen = now;
-            existing.ttl = ttl;
+            existing.ttl = Self::ttl_for_state(&key.protocol, state);
             existing.generation = gen;
             existing.state = state;
             self.order.push_back((key.clone(), gen));
@@ -193,6 +207,7 @@ impl ConntrackTable {
             return;
         }
 
+        let peer_ip = quota_peer_ip;
         // Enforce per-peer quota first so one noisy peer cannot evict other peers' flows.
         if self.peer_counts.get(&peer_ip).copied().unwrap_or(0) >= self.max_per_peer {
             self.evict_oldest_for_peer(peer_ip);
@@ -218,6 +233,14 @@ impl ConntrackTable {
         self.peer_orders.entry(peer_ip).or_default().push_back((key, gen));
         if self.order.len() > self.max_entries * 4 {
             self.compact_global_order();
+        }
+        if self
+            .peer_orders
+            .get(&peer_ip)
+            .map(|q| q.len() > self.max_per_peer * 4)
+            .unwrap_or(false)
+        {
+            self.compact_peer_order(peer_ip);
         }
     }
 
@@ -249,12 +272,32 @@ impl ConntrackTable {
     }
 
     pub fn record_outbound_meta(&mut self, meta: &crate::packet::Ipv4Meta, now: Instant) {
+        self.record_meta_for_peer(meta, meta.dst_ip, now);
+    }
+
+    /// Records an allowed inbound flow attributed to `quota_peer_ip` (the remote peer rather
+    /// than `meta.dst_ip` / `self_ip`) so per-peer quotas stay isolated across peers.
+    pub fn record_inbound_meta(
+        &mut self,
+        meta: &crate::packet::Ipv4Meta,
+        quota_peer_ip: Ipv4Addr,
+        now: Instant,
+    ) {
+        self.record_meta_for_peer(meta, quota_peer_ip, now);
+    }
+
+    fn record_meta_for_peer(
+        &mut self,
+        meta: &crate::packet::Ipv4Meta,
+        quota_peer_ip: Ipv4Addr,
+        now: Instant,
+    ) {
         if meta.protocol == Protocol::Icmp {
-            // Only track outbound ICMP Echo Request (type 8) keyed by its 16-bit identifier.
+            // Only track ICMP Echo Request (type 8) keyed by its 16-bit identifier.
             if meta.icmp_type != Some(8) || meta.icmp_id.is_none() {
                 return;
             }
-            self.upsert_flow(
+            self.upsert_flow_for_peer(
                 FlowKey {
                     src_ip: meta.src_ip,
                     dst_ip: meta.dst_ip,
@@ -263,6 +306,7 @@ impl ConntrackTable {
                     dst_port: meta.icmp_id,
                 },
                 TcpFlowState::NotTcp,
+                quota_peer_ip,
                 now,
             );
             return;
@@ -290,22 +334,27 @@ impl ConntrackTable {
             if fin {
                 // Never create a new conntrack entry from FIN packets.
                 if let Some(entry) = self.flows.get_mut(&key) {
-                    entry.last_seen = now;
+                    if entry.state != TcpFlowState::Closing {
+                        entry.last_seen = now;
+                    }
                 }
                 return;
             }
             if syn && !ack {
-                self.upsert_flow(key, TcpFlowState::SynSent, now);
+                self.upsert_flow_for_peer(key, TcpFlowState::SynSent, quota_peer_ip, now);
                 return;
             }
-            // Non-SYN outbound TCP only refreshes an existing flow (does not seed unsolicited state).
+            // Non-SYN TCP only refreshes an existing flow (does not seed unsolicited state).
             if let Some(existing) = self.flows.get(&key) {
                 let next_state = existing.state;
-                self.upsert_flow(key, next_state, now);
+                let existing_peer = existing.peer_ip;
+                if next_state != TcpFlowState::Closing {
+                    self.upsert_flow_for_peer(key, next_state, existing_peer, now);
+                }
             }
             return;
         }
-        self.upsert_flow(
+        self.upsert_flow_for_peer(
             FlowKey {
                 src_ip: meta.src_ip,
                 dst_ip: meta.dst_ip,
@@ -314,6 +363,7 @@ impl ConntrackTable {
                 dst_port: meta.dst_port,
             },
             TcpFlowState::NotTcp,
+            quota_peer_ip,
             now,
         );
     }
@@ -423,12 +473,12 @@ impl ConntrackTable {
             dst_port: lookup_dp,
         }
         .reversed();
-        let (expired, remove_flow, next_tcp_state) = {
+        let (expired, remove_flow, next_tcp_state, prev_tcp_state) = {
             let Some(entry) = self.flows.get(&rev) else {
                 return false;
             };
             if now.duration_since(entry.last_seen) >= entry.ttl {
-                (true, true, entry.state)
+                (true, true, entry.state, entry.state)
             } else if protocol == Protocol::Tcp {
                 let flags = tcp_flags.unwrap_or(0);
                 let syn = (flags & 0x02) != 0;
@@ -438,9 +488,9 @@ impl ConntrackTable {
                 match entry.state {
                     TcpFlowState::SynSent => {
                         if rst {
-                            (false, true, TcpFlowState::SynSent)
+                            (false, true, TcpFlowState::SynSent, entry.state)
                         } else if syn && ack && !fin {
-                            (false, false, TcpFlowState::Established)
+                            (false, false, TcpFlowState::Established, entry.state)
                         } else {
                             // Reject unsolicited bare ACK/FIN/PSH before SYN-ACK completes handshake.
                             return false;
@@ -450,11 +500,23 @@ impl ConntrackTable {
                         if !ack && !rst {
                             return false;
                         }
-                        (false, fin || rst, TcpFlowState::Established)
+                        if rst {
+                            (false, true, entry.state, entry.state)
+                        } else if fin {
+                            (false, false, TcpFlowState::Closing, entry.state)
+                        } else {
+                            (false, false, TcpFlowState::Established, entry.state)
+                        }
+                    }
+                    TcpFlowState::Closing => {
+                        if !ack && !rst {
+                            return false;
+                        }
+                        (false, rst, TcpFlowState::Closing, entry.state)
                     }
                 }
             } else {
-                (false, protocol == Protocol::Icmp, TcpFlowState::NotTcp)
+                (false, protocol == Protocol::Icmp, TcpFlowState::NotTcp, entry.state)
             }
         };
         if expired {
@@ -463,19 +525,31 @@ impl ConntrackTable {
         }
         if remove_flow {
             self.remove_key(&rev);
-        } else {
+        } else if !(prev_tcp_state == TcpFlowState::Closing && next_tcp_state == TcpFlowState::Closing) {
             let gen = self.next_gen;
             self.next_gen = self.next_gen.wrapping_add(1).max(1);
-            let peer_ip = rev.dst_ip;
-            if let Some(entry) = self.flows.get_mut(&rev) {
+            let next_ttl = Self::ttl_for_state(&protocol, next_tcp_state);
+            let peer_ip = if let Some(entry) = self.flows.get_mut(&rev) {
                 entry.last_seen = now;
+                entry.ttl = next_ttl;
                 entry.generation = gen;
                 entry.state = next_tcp_state;
-            }
+                entry.peer_ip
+            } else {
+                return false;
+            };
             self.order.push_back((rev.clone(), gen));
             self.peer_orders.entry(peer_ip).or_default().push_back((rev, gen));
             if self.order.len() > self.max_entries * 4 {
                 self.compact_global_order();
+            }
+            if self
+                .peer_orders
+                .get(&peer_ip)
+                .map(|q| q.len() > self.max_per_peer * 4)
+                .unwrap_or(false)
+            {
+                self.compact_peer_order(peer_ip);
             }
         }
         true
@@ -893,5 +967,157 @@ mod tests {
             ),
             RuleAction::Allow
         );
+    }
+
+    #[test]
+    fn conntrack_compacts_peer_orders_on_return_traffic() {
+        let start = Instant::now();
+        let mut ct = ConntrackTable::with_limits(8, 2);
+        let me = Ipv4Addr::new(10, 13, 0, 2);
+        let peer = Ipv4Addr::new(10, 13, 0, 3);
+        ct.record_outbound(me, peer, Protocol::Tcp, Some(50000), Some(443), start);
+
+        for i in 0..100 {
+            assert!(ct.is_return_traffic_checked(
+                peer,
+                me,
+                Protocol::Tcp,
+                Some(443),
+                Some(50000),
+                Some(0x10),
+                None,
+                None,
+                start + Duration::from_millis(i),
+            ));
+        }
+
+        let peer_q_len = ct.peer_orders.get(&peer).map(|q| q.len()).unwrap_or(0);
+        assert!(
+            peer_q_len <= ct.max_per_peer * 4,
+            "peer_orders grew unbounded: {peer_q_len}"
+        );
+    }
+
+    #[test]
+    fn conntrack_isolates_inbound_quotas_per_remote_peer() {
+        let start = Instant::now();
+        let mut ct = ConntrackTable::with_limits(8, 2);
+        let me = Ipv4Addr::new(10, 13, 0, 2);
+        let good_peer = Ipv4Addr::new(10, 13, 0, 3);
+        let noisy_peer = Ipv4Addr::new(10, 13, 0, 99);
+
+        let good_in = crate::packet::Ipv4Meta {
+            src_ip: good_peer,
+            dst_ip: me,
+            protocol: Protocol::Udp,
+            src_port: Some(40000),
+            dst_port: Some(8080),
+            tcp_flags: None,
+            icmp_type: None,
+            icmp_code: None,
+            icmp_id: None,
+            icmp_inner: None,
+            is_fragment: false,
+        };
+        ct.record_inbound_meta(&good_in, good_peer, start);
+
+        for port in 50000..50010 {
+            let noisy_in = crate::packet::Ipv4Meta {
+                src_ip: noisy_peer,
+                dst_ip: me,
+                protocol: Protocol::Udp,
+                src_port: Some(port),
+                dst_port: Some(8080),
+                tcp_flags: None,
+                icmp_type: None,
+                icmp_code: None,
+                icmp_id: None,
+                icmp_inner: None,
+                is_fragment: false,
+            };
+            ct.record_inbound_meta(&noisy_in, noisy_peer, start + Duration::from_secs(1));
+        }
+
+        // good_peer's inbound flow must NOT be evicted into a shared self_ip bucket.
+        assert!(ct.is_return_traffic(
+            me,
+            good_peer,
+            Protocol::Udp,
+            Some(8080),
+            Some(40000),
+            start + Duration::from_secs(2),
+        ));
+        assert!(!ct.peer_counts.contains_key(&me));
+    }
+
+    #[test]
+    fn conntrack_tcp_fin_enters_closing_state_instead_of_immediate_delete() {
+        let start = Instant::now();
+        let mut ct = ConntrackTable::new();
+        let me = Ipv4Addr::new(10, 13, 0, 2);
+        let peer = Ipv4Addr::new(10, 13, 0, 3);
+
+        ct.record_outbound(me, peer, Protocol::Tcp, Some(53000), Some(443), start);
+        // Inbound FIN+ACK transitions to Closing (does not immediately delete).
+        assert!(ct.is_return_traffic_checked(
+            peer,
+            me,
+            Protocol::Tcp,
+            Some(443),
+            Some(53000),
+            Some(0x11),
+            None,
+            None,
+            start + Duration::from_secs(1),
+        ));
+        // Tail ACK within closing TTL is still accepted.
+        assert!(ct.is_return_traffic_checked(
+            peer,
+            me,
+            Protocol::Tcp,
+            Some(443),
+            Some(53000),
+            Some(0x10),
+            None,
+            None,
+            start + Duration::from_secs(5),
+        ));
+        // After closing TTL (10s from FIN at +1s), flow expires (even though ACK arrived at +5s).
+        assert!(!ct.is_return_traffic_checked(
+            peer,
+            me,
+            Protocol::Tcp,
+            Some(443),
+            Some(53000),
+            Some(0x10),
+            None,
+            None,
+            start + Duration::from_secs(11),
+        ));
+
+        // RST still deletes immediately.
+        ct.record_outbound(me, peer, Protocol::Tcp, Some(53001), Some(443), start);
+        assert!(ct.is_return_traffic_checked(
+            peer,
+            me,
+            Protocol::Tcp,
+            Some(443),
+            Some(53001),
+            Some(0x04),
+            None,
+            None,
+            start + Duration::from_secs(1),
+        ));
+        assert!(!ct.is_return_traffic_checked(
+            peer,
+            me,
+            Protocol::Tcp,
+            Some(443),
+            Some(53001),
+            Some(0x10),
+            None,
+            None,
+            start + Duration::from_secs(2),
+        ));
     }
 }

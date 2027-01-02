@@ -314,6 +314,30 @@ private enum MacKeychain {
     }
 }
 
+// MARK: - Release Redirect Guard
+
+private final class ReleaseRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private let allowRedirect: (URL) -> Bool
+
+    init(allowRedirect: @escaping (URL) -> Bool) {
+        self.allowRedirect = allowRedirect
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url, allowRedirect(nextURL) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 // MARK: - State & Daemon Manager
 
 @MainActor
@@ -416,8 +440,13 @@ final class WirebeamModel: ObservableObject {
     @Published var systemTunnelEnabled = false
 
     private var configDir: URL {
+        #if WIREBEAM_DEV
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/wirebeam-dev", isDirectory: true)
+        #else
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/wirebeam", isDirectory: true)
+        #endif
     }
 
     private var configURL: URL {
@@ -625,6 +654,140 @@ final class WirebeamModel: ObservableObject {
         succeeded = true
     }
 
+    private func daemonStagedConfig(_ cfg: DeviceConfig) -> DeviceConfig {
+        var staged = cfg
+        staged.private_key_path = "\(daemonConfigDir)/private.key"
+        return staged
+    }
+
+    private func daemonStagedMultiConfig(_ multi: MultiNetworkConfig) -> MultiNetworkConfig {
+        var staged = multi
+        // Keep user_token in Keychain only; never copy it into the root daemon config directory.
+        staged.user_token = nil
+        let daemonKeyPath = "\(daemonConfigDir)/private.key"
+        for idx in staged.networks.indices {
+            staged.networks[idx].private_key_path = daemonKeyPath
+        }
+        return staged
+    }
+
+    private func stageDaemonConfigFiles(into stageCfgDir: URL) throws -> [String] {
+        var stagedConfigFiles: [String] = []
+        if let cfg = config {
+            try Self.ensurePrivateDir(stageCfgDir)
+            let cfgData = try JSONEncoder().encode(daemonStagedConfig(cfg))
+            try Self.writePrivateFileAtomically(cfgData, to: stageCfgDir.appendingPathComponent("state.json"))
+            stagedConfigFiles.append("state.json")
+        }
+        if let multi = multiConfig {
+            try Self.ensurePrivateDir(stageCfgDir)
+            let multiData = try JSONEncoder().encode(daemonStagedMultiConfig(multi))
+            try Self.writePrivateFileAtomically(multiData, to: stageCfgDir.appendingPathComponent("networks.json"))
+            stagedConfigFiles.append("networks.json")
+        }
+        if FileManager.default.fileExists(atPath: keyURL.path) {
+            try Self.ensurePrivateDir(stageCfgDir)
+            let keyData = try Data(contentsOf: keyURL)
+            try Self.writePrivateFileAtomically(keyData, to: stageCfgDir.appendingPathComponent("private.key"))
+            stagedConfigFiles.append("private.key")
+        }
+        return stagedConfigFiles
+    }
+
+    private func daemonConfigInstallSnippet(stageCfgDir: URL, files: [String], clearExisting: Bool) -> String {
+        var cmds: [String] = []
+        let allFiles = ["state.json", "networks.json", "private.key"]
+        if clearExisting {
+            for fname in allFiles where !files.contains(fname) {
+                let qDst = Self.shellQuote("\(daemonConfigDir)/\(fname)")
+                cmds.append("rm -f \(qDst)")
+            }
+        }
+        for fname in files {
+            let qSrc = Self.shellQuote(stageCfgDir.appendingPathComponent(fname).path)
+            let qTmp = Self.shellQuote("\(daemonConfigDir)/.\(fname).tmp")
+            let qDst = Self.shellQuote("\(daemonConfigDir)/\(fname)")
+            cmds.append("cp \(qSrc) \(qTmp); chown root:wheel \(qTmp); chmod 600 \(qTmp); mv -f \(qTmp) \(qDst)")
+        }
+        return cmds.joined(separator: "; ")
+    }
+
+    @discardableResult
+    func syncConfigToSystemDaemon(clearExisting: Bool = false) -> Bool {
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(daemonLabel)-cfg-\(UUID().uuidString)", isDirectory: true)
+        let stageCfgDir = stageDir.appendingPathComponent("config", isDirectory: true)
+        let stagedConfigFiles: [String]
+        do {
+            try Self.ensurePrivateDir(stageDir)
+            stagedConfigFiles = try stageDaemonConfigFiles(into: stageCfgDir)
+        } catch {
+            try? FileManager.default.removeItem(at: stageDir)
+            errorMessage = "Could not prepare system daemon configuration: \(error.localizedDescription)"
+            return false
+        }
+        defer { try? FileManager.default.removeItem(at: stageDir) }
+
+        let qSupport = Self.shellQuote(daemonSupportDir)
+        let qCfgDir = Self.shellQuote(daemonConfigDir)
+        let cfgCmds = daemonConfigInstallSnippet(
+            stageCfgDir: stageCfgDir,
+            files: stagedConfigFiles,
+            clearExisting: clearExisting
+        )
+        let shellCmd = [
+            "set -eu",
+            "test -d '/Library/Application Support' && test ! -L '/Library/Application Support'",
+            "test \"$(stat -f '%u' '/Library/Application Support')\" -eq 0",
+            "mkdir -p \(qSupport) \(qCfgDir)",
+            "test ! -L \(qSupport) && test ! -L \(qCfgDir)",
+            "chown root:wheel \(qSupport)",
+            "chmod 755 \(qSupport)",
+            "chown root:wheel \(qCfgDir)",
+            "chmod 700 \(qCfgDir)",
+            cfgCmds,
+        ].filter { !$0.isEmpty }.joined(separator: "; ")
+
+        let script = "do shell script \"\(Self.appleScriptStringEscape(shellCmd))\" with administrator privileges"
+        guard let appleScript = NSAppleScript(source: script) else {
+            errorMessage = "Could not invoke administrator helper to sync daemon config."
+            return false
+        }
+        var errDict: NSDictionary?
+        appleScript.executeAndReturnError(&errDict)
+        if let errDict {
+            errorMessage = (errDict[NSAppleScript.errorMessage] as? String) ?? "Admin authorization canceled."
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    private func clearSystemDaemonConfig() -> Bool {
+        let qSupport = Self.shellQuote(daemonSupportDir)
+        let qCfgDir = Self.shellQuote(daemonConfigDir)
+        let qState = Self.shellQuote("\(daemonConfigDir)/state.json")
+        let qNetworks = Self.shellQuote("\(daemonConfigDir)/networks.json")
+        let qKey = Self.shellQuote("\(daemonConfigDir)/private.key")
+        let shellCmd = [
+            "set -eu",
+            "if [ -d '/Library/Application Support' ] && [ ! -L '/Library/Application Support' ] && [ \"$(stat -f '%u' '/Library/Application Support')\" -eq 0 ] && [ -d \(qSupport) ] && [ ! -L \(qSupport) ] && [ -d \(qCfgDir) ] && [ ! -L \(qCfgDir) ]; then rm -f \(qState) \(qNetworks) \(qKey); fi",
+        ].joined(separator: "; ")
+
+        let script = "do shell script \"\(Self.appleScriptStringEscape(shellCmd))\" with administrator privileges"
+        guard let appleScript = NSAppleScript(source: script) else {
+            errorMessage = "Could not clear root daemon credentials."
+            return false
+        }
+        var errDict: NSDictionary?
+        appleScript.executeAndReturnError(&errDict)
+        if let errDict {
+            errorMessage = (errDict[NSAppleScript.errorMessage] as? String) ?? "Signed out locally, but root daemon credentials were not removed."
+            return false
+        }
+        return true
+    }
+
     func installAndStartSystemDaemon() {
         let bin = bundledBinary(named: "wirebeam-daemon")
         guard FileManager.default.isExecutableFile(atPath: bin) else {
@@ -658,25 +821,8 @@ final class WirebeamModel: ObservableObject {
             try Self.writePrivateFileAtomically(plistData, to: tmpPlist)
 
             // Materialize hydrated config files for the root-owned daemon config dir
-            // without passing token values via command-line arguments.
-            if let cfg = config {
-                try Self.ensurePrivateDir(stageCfgDir)
-                let cfgData = try JSONEncoder().encode(cfg)
-                try Self.writePrivateFileAtomically(cfgData, to: stageCfgDir.appendingPathComponent("state.json"))
-                stagedConfigFiles.append("state.json")
-            }
-            if let multi = multiConfig {
-                try Self.ensurePrivateDir(stageCfgDir)
-                let multiData = try JSONEncoder().encode(multi)
-                try Self.writePrivateFileAtomically(multiData, to: stageCfgDir.appendingPathComponent("networks.json"))
-                stagedConfigFiles.append("networks.json")
-            }
-            if FileManager.default.fileExists(atPath: keyURL.path) {
-                try Self.ensurePrivateDir(stageCfgDir)
-                let keyData = try Data(contentsOf: keyURL)
-                try Self.writePrivateFileAtomically(keyData, to: stageCfgDir.appendingPathComponent("private.key"))
-                stagedConfigFiles.append("private.key")
-            }
+            // with private_key_path rewritten to daemonConfigDir and without user_token.
+            stagedConfigFiles = try stageDaemonConfigFiles(into: stageCfgDir)
         } catch {
             try? FileManager.default.removeItem(at: stageDir)
             errorMessage = "Could not prepare LaunchDaemon: \(error.localizedDescription)"
@@ -698,12 +844,11 @@ final class WirebeamModel: ObservableObject {
         let qDest = Self.shellQuote(launchDaemonPlist)
         let qLabel = Self.shellQuote(daemonLabel)
 
-        var cfgInstallCmds = ""
-        for fname in stagedConfigFiles {
-            let qSrc = Self.shellQuote(stageCfgDir.appendingPathComponent(fname).path)
-            let qDst = Self.shellQuote("\(daemonConfigDir)/\(fname)")
-            cfgInstallCmds += "cp \(qSrc) \(qDst); chown root:wheel \(qDst); chmod 600 \(qDst); "
-        }
+        let cfgInstallCmds = daemonConfigInstallSnippet(
+            stageCfgDir: stageCfgDir,
+            files: stagedConfigFiles,
+            clearExisting: true
+        )
 
         let shellCmd = [
             "set -eu",
@@ -1011,6 +1156,7 @@ final class WirebeamModel: ObservableObject {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         var env = ProcessInfo.processInfo.environment
+        env["WIREBEAM_CONFIG_DIR"] = configDir.path
         env["WIREBEAM_SOCKET"] = socketPath
         proc.environment = env
         proc.standardOutput = FileHandle.nullDevice
@@ -1048,8 +1194,12 @@ final class WirebeamModel: ObservableObject {
     }
 
     func signOut() {
+        var rootCleanupError: String?
         if systemTunnelEnabled {
-            Task { await sendIpcCommand("down") }
+            _ = Self.sendIpcCommandSync(socketPath: socketPath, cmd: "down")
+            if !clearSystemDaemonConfig() {
+                rootCleanupError = errorMessage ?? "Signed out locally, but root daemon credentials were not removed."
+            }
         }
         stopDaemon()
         var networkIds = Set<String>()
@@ -1068,7 +1218,7 @@ final class WirebeamModel: ObservableObject {
         multiConfig = nil
         networkItems = []
         peers = []
-        errorMessage = nil
+        errorMessage = rootCleanupError
     }
 
     func showToast(_ message: String) {
@@ -1707,8 +1857,14 @@ final class WirebeamModel: ObservableObject {
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.timeoutInterval = 15
+        let allowedHost = allowedReleaseHost
+        let redirectDelegate = ReleaseRedirectDelegate { nextURL in
+            Self.isAllowedReleaseDownloadURL(nextURL, allowedHost: allowedHost)
+        }
+        let session = URLSession(configuration: .ephemeral, delegate: redirectDelegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
                 isUpToDate = false
                 if manual {
@@ -1774,6 +1930,10 @@ final class WirebeamModel: ObservableObject {
     }
 
     private func isAllowedReleaseDownloadURL(_ url: URL) -> Bool {
+        Self.isAllowedReleaseDownloadURL(url, allowedHost: allowedReleaseHost)
+    }
+
+    nonisolated private static func isAllowedReleaseDownloadURL(_ url: URL, allowedHost: String) -> Bool {
         guard let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased(),
               url.user == nil,
@@ -1787,7 +1947,7 @@ final class WirebeamModel: ObservableObject {
         #endif
         guard scheme == "https",
               (url.port == nil || url.port == 443),
-              host == allowedReleaseHost,
+              host == allowedHost,
               url.path.hasPrefix("/releases/") else {
             return false
         }
@@ -1872,7 +2032,13 @@ final class WirebeamModel: ObservableObject {
         do {
             var req = URLRequest(url: downloadURL, cachePolicy: .reloadIgnoringLocalCacheData)
             req.timeoutInterval = 120
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let allowedHost = allowedReleaseHost
+            let redirectDelegate = ReleaseRedirectDelegate { nextURL in
+                Self.isAllowedReleaseDownloadURL(nextURL, allowedHost: allowedHost)
+            }
+            let session = URLSession(configuration: .ephemeral, delegate: redirectDelegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
                 throw NSError(domain: "Wirebeam", code: 10, userInfo: [NSLocalizedDescriptionKey: "Failed to download update."])
             }
@@ -2038,6 +2204,9 @@ final class WirebeamModel: ObservableObject {
         let cli = bundledBinary(named: "wirebeam")
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cli)
+        var env = ProcessInfo.processInfo.environment
+        env["WIREBEAM_CONFIG_DIR"] = configDir.path
+        proc.environment = env
         proc.arguments = ["pubkey"]
         let pipe = Pipe()
         proc.standardOutput = pipe
@@ -2127,6 +2296,9 @@ final class WirebeamModel: ObservableObject {
             }
 
             let netId = (netObj["id"] as? String) ?? ""
+            guard let safeNetId = Self.urlPathSegment(netId) else {
+                throw NSError(domain: "Wirebeam", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid network identifier."])
+            }
             let netName = (netObj["name"] as? String) ?? ""
             let netCidr = netObj["cidr_prefix"] as? String
             let dnsSuffix = (netObj["dns_suffix"] as? String) ?? "wirebeam.io"
@@ -2134,7 +2306,7 @@ final class WirebeamModel: ObservableObject {
             // 3. Register this Mac (append short suffix if hostname already exists)
             let baseName = sanitizedHostname()
             let regJSON = try await postJSON(
-                url: "\(controlBase)/v1/networks/\(netId)/nodes",
+                url: "\(controlBase)/v1/networks/\(safeNetId)/nodes",
                 body: [
                     "name": "\(baseName)-\(Int.random(in: 100...999))",
                     "wg_public_key": pubKey,
@@ -2153,11 +2325,13 @@ final class WirebeamModel: ObservableObject {
             }
 
             // 4. Auto-approve this device for frictionless personal sign-in
-            _ = try? await patchJSON(
-                url: "\(controlBase)/v1/networks/\(netId)/nodes/\(nodeId)",
-                body: ["approved": true],
-                bearer: userToken
-            )
+            if let safeNodeId = Self.urlPathSegment(nodeId) {
+                _ = try? await patchJSON(
+                    url: "\(controlBase)/v1/networks/\(safeNetId)/nodes/\(safeNodeId)",
+                    body: ["approved": true],
+                    bearer: userToken
+                )
+            }
 
             let cfg = DeviceConfig(
                 control_url: controlBase,
@@ -2183,6 +2357,9 @@ final class WirebeamModel: ObservableObject {
             stopDaemon()
             if !systemTunnelEnabled {
                 installAndStartSystemDaemon()
+            } else {
+                await sendIpcCommand("down")
+                guard syncConfigToSystemDaemon(clearExisting: true) else { return }
             }
             if systemTunnelEnabled {
                 await sendIpcCommand("up")
@@ -2210,6 +2387,7 @@ final class WirebeamModel: ObservableObject {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cli)
         var env = ProcessInfo.processInfo.environment
+        env["WIREBEAM_CONFIG_DIR"] = configDir.path
         if isJoinToken {
             env["WIREBEAM_JOIN_TOKEN"] = rawKey
         } else {
@@ -2241,6 +2419,9 @@ final class WirebeamModel: ObservableObject {
                 stopDaemon()
                 if !systemTunnelEnabled {
                     installAndStartSystemDaemon()
+                } else {
+                    await sendIpcCommand("down")
+                    guard syncConfigToSystemDaemon(clearExisting: true) else { return }
                 }
                 if systemTunnelEnabled {
                     await sendIpcCommand("up")
@@ -2587,6 +2768,9 @@ final class WirebeamModel: ObservableObject {
                 )
                 multi.networks.append(NetworkProfile(config: newCfg, enabled: true))
                 try saveMultiConfig(multi)
+                if systemTunnelEnabled && !syncConfigToSystemDaemon() {
+                    return
+                }
             } catch {
                 errorMessage = error.localizedDescription
                 return
@@ -2601,6 +2785,31 @@ final class WirebeamModel: ObservableObject {
             }
         }
         await refreshStatus()
+    }
+
+    nonisolated private static func sendIpcCommandSync(socketPath: String, cmd: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = socketPath.utf8CString
+        guard bytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: bytes.count) { dest in
+                for i in 0..<bytes.count { dest[i] = bytes[i] }
+            }
+        }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, len) }
+        }
+        guard rc == 0 else { return false }
+        let req = "{\"cmd\":\"\(cmd)\"}\n"
+        _ = req.withCString { send(fd, $0, strlen($0), 0) }
+        _ = readIpcLine(fd: fd)
+        return true
     }
 
     nonisolated private static func queryDaemonStatus(socketPath: String) -> IpcResponse? {

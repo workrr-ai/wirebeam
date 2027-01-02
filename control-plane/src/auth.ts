@@ -40,7 +40,11 @@ export function extractCookieToken(request: Request, cookieName: string): string
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     if (key === cookieName) {
-      return decodeURIComponent(part.slice(idx + 1).trim()) || null;
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim()) || null;
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -507,7 +511,7 @@ export interface AuthKeyRow {
   expires_at: number | null;
   max_uses: number | null;
   used_count: number;
-  created_by: string;
+  created_by: string | null;
   created_at: number;
 }
 
@@ -557,27 +561,46 @@ export async function createAuthKey(
   return { id, raw_key: rawKey, expires_at: expiresAt, max_uses: maxUses, is_exit_node: isExitNode };
 }
 
-export async function verifyAndConsumeAuthKey(
+export async function lookupAuthKey(
   db: D1Database,
   networkId: string,
   rawKey: string,
 ): Promise<AuthKeyRow | null> {
   const keyHash = await sha256Hex(rawKey);
   const now = Date.now();
-  const row = await db
-    .prepare("SELECT * FROM auth_keys WHERE key_hash = ? AND network_id = ? AND (expires_at IS NULL OR expires_at > ?)")
+  return db
+    .prepare(
+      "SELECT * FROM auth_keys WHERE key_hash = ? AND network_id = ? AND (expires_at IS NULL OR expires_at > ?) AND (max_uses IS NULL OR used_count < max_uses)",
+    )
     .bind(keyHash, networkId, now)
     .first<AuthKeyRow>();
+}
 
-  if (!row) return null;
-
+export async function consumeAuthKeyById(db: D1Database, keyId: string): Promise<boolean> {
+  const now = Date.now();
   const updated = await db
     .prepare(
       "UPDATE auth_keys SET used_count = used_count + 1 WHERE id = ? AND (expires_at IS NULL OR expires_at > ?) AND (max_uses IS NULL OR used_count < max_uses)",
     )
-    .bind(row.id, now)
+    .bind(keyId, now)
     .run();
-  if (!updated.meta.changes) return null;
+  return Boolean(updated.meta.changes);
+}
 
+export async function refundAuthKeyById(db: D1Database, keyId: string): Promise<void> {
+  await db
+    .prepare("UPDATE auth_keys SET used_count = MAX(0, used_count - 1) WHERE id = ?")
+    .bind(keyId)
+    .run();
+}
+
+export async function verifyAndConsumeAuthKey(
+  db: D1Database,
+  networkId: string,
+  rawKey: string,
+): Promise<AuthKeyRow | null> {
+  const row = await lookupAuthKey(db, networkId, rawKey);
+  if (!row) return null;
+  if (!(await consumeAuthKeyById(db, row.id))) return null;
   return row;
 }

@@ -61,10 +61,14 @@ if [ "$IS_DEV" -eq 1 ]; then
   PREFIX="dev-"
   SWIFT_FLAGS="-D WIREBEAM_DEV"
   VOL_NAME="Wirebeam Dev"
+  BUNDLE_ID="io.wirebeam.app.dev"
+  BUNDLE_NAME="Wirebeam Dev"
 else
   PREFIX=""
   SWIFT_FLAGS=""
   VOL_NAME="Wirebeam"
+  BUNDLE_ID="io.wirebeam.app"
+  BUNDLE_NAME="Wirebeam"
 fi
 
 echo "1) Building Rust release binaries (channel: ${PREFIX:-prod}, target: ${RUST_TARGET})..."
@@ -80,6 +84,9 @@ APP_VERSION="$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit 
 if [ -n "$APP_VERSION" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_DIR/Contents/Info.plist"
 fi
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleName $BUNDLE_NAME" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $BUNDLE_NAME" "$APP_DIR/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_ID" "$APP_DIR/Contents/Info.plist"
 if [ -n "${WIREBEAM_RELEASE_PUBKEY:-}" ]; then
   /usr/libexec/PlistBuddy -c "Add :WirebeamReleasePubkey string $WIREBEAM_RELEASE_PUBKEY" "$APP_DIR/Contents/Info.plist" 2>/dev/null \
@@ -163,13 +170,27 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/Wirebeam.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 
+CLI_STAGE="$OUT_DIR/cli-stage"
+mkdir -p "$CLI_STAGE"
+cp "$CLIENT_DIR/target/$RUST_TARGET/release/wirebeam" "$CLI_STAGE/wirebeam"
+cp "$CLIENT_DIR/target/$RUST_TARGET/release/wirebeam-daemon" "$CLI_STAGE/wirebeam-daemon"
+chmod +x "$CLI_STAGE/wirebeam" "$CLI_STAGE/wirebeam-daemon"
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$CLI_STAGE/wirebeam"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$CLI_STAGE/wirebeam-daemon"
+  codesign --verify --strict "$CLI_STAGE/wirebeam" "$CLI_STAGE/wirebeam-daemon"
+else
+  codesign --force --sign - "$CLI_STAGE/wirebeam"
+  codesign --force --sign - "$CLI_STAGE/wirebeam-daemon"
+fi
+
 TAR_PATH="$ARTIFACTS_DIR/${PREFIX}wirebeam-${RUST_TARGET}.tar.gz"
 SHA_PATH="$ARTIFACTS_DIR/${PREFIX}wirebeam-${RUST_TARGET}.sha256"
 DMG_PATH="$ARTIFACTS_DIR/${PREFIX}Wirebeam-${RUST_TARGET}.dmg"
 
 tar -czf "$TAR_PATH" \
   -C "$OUT_DIR" Wirebeam.app \
-  -C "$CLIENT_DIR/target/$RUST_TARGET/release" wirebeam wirebeam-daemon
+  -C "$CLI_STAGE" wirebeam wirebeam-daemon
 shasum -a 256 "$TAR_PATH" > "$SHA_PATH"
 
 TMP_DMG="$OUT_DIR/${PREFIX}Wirebeam-${RUST_TARGET}.dmg"

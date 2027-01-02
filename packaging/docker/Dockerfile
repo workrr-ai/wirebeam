@@ -23,7 +23,7 @@ ENV WIREBEAM_AUTO_UPDATE=0
 ENV WIREBEAM_CONFIG_DIR=/var/lib/wirebeam
 ENV WIREBEAM_SOCKET=/var/run/wirebeam/daemon.sock
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates iproute2 \
+  && apt-get install -y --no-install-recommends ca-certificates iproute2 libcap2-bin \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --system wirebeam \
   && useradd --system --gid wirebeam --no-create-home --shell /usr/sbin/nologin wirebeam \
@@ -33,8 +33,11 @@ RUN apt-get update \
   && chmod 0755 /var/run/wirebeam
 COPY --from=builder /src/client/target/release/wirebeam /usr/local/bin/wirebeam
 COPY --from=builder /src/client/target/release/wirebeam-daemon /usr/local/bin/wirebeam-daemon
-# Note: run with `--cap-add=NET_ADMIN --device=/dev/net/tun` so wirebeam-daemon can manage the TUN device.
-# For container exit-node deployments that run iptables NAT internally, pass `--user 0` or grant CAP_NET_RAW.
+RUN setcap cap_net_admin+ep /usr/local/bin/wirebeam-daemon
+# Note: run with `--cap-add=NET_ADMIN --device=/dev/net/tun` so non-root `USER wirebeam`
+# retains CAP_NET_ADMIN via file capabilities to manage the TUN device.
+# For container exit-node deployments that invoke iptables NAT internally, run with
+# `--user 0 --cap-add=NET_ADMIN --cap-add=NET_RAW --device=/dev/net/tun` (and ensure iptables is installed).
 USER wirebeam
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["test", "-S", "/var/run/wirebeam/daemon.sock"]

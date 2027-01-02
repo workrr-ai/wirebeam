@@ -23,7 +23,7 @@ File: `homebrew/Casks/wirebeam.rb`
 ### winget (Windows)
 File: `windows/winget/Wirebeam.Wirebeam.yaml`
 1. Fork `microsoft/winget-pkgs`.
-2. Copy the manifest to `manifests/w/Wirebeam/Wirebeam/0.2.12/Wirebeam.Wirebeam.yaml`.
+2. Copy the manifest to `manifests/w/Wirebeam/Wirebeam/0.3.0/Wirebeam.Wirebeam.yaml`.
 3. Open a pull request against `microsoft/winget-pkgs`.
 4. Users install with:
    ```powershell

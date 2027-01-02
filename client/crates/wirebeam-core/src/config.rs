@@ -217,7 +217,9 @@ fn apply_windows_secret_acl(path: &Path, is_dir: bool) -> Result<(), std::io::Er
     let inherit = if is_dir { "(OI)(CI)(F)" } else { "(F)" };
     let sys_grant = format!("*S-1-5-18:{inherit}");
     let admins_grant = format!("*S-1-5-32-544:{inherit}");
-    let mut cmd = std::process::Command::new("icacls");
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let icacls = Path::new(&sys_root).join("System32").join("icacls.exe");
+    let mut cmd = std::process::Command::new(&icacls);
     cmd.arg(path)
         .args(["/inheritance:r", "/grant:r", &sys_grant, "/grant:r", &admins_grant]);
     if let Ok(user) = std::env::var("USERNAME") {
@@ -397,6 +399,149 @@ pub fn read_secret_file_to_string(path: &Path) -> Result<String, std::io::Error>
     Ok(raw)
 }
 
+/// Acquires an exclusive cross-process advisory file lock on a sibling `<path>.lock` file
+/// for the duration of `f`. Never unlinks the lockfile so concurrent lockers coordinate on the
+/// same inode.
+pub fn with_config_file_lock<T, F>(config_path: &Path, f: F) -> Result<T, std::io::Error>
+where
+    F: FnOnce() -> Result<T, std::io::Error>,
+{
+    let parent = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    ensure_secret_parent_dir(parent)?;
+    let fname = config_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid config filename")
+        })?;
+    let lock_path = parent.join(format!("{fname}.lock"));
+    ensure_not_symlink(&lock_path)?;
+
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        let nf = o_nofollow_flag();
+        if nf != 0 {
+            opts.custom_flags(nf);
+        }
+    }
+    let file = opts.open(&lock_path)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn geteuid() -> u32;
+            fn fchown(fd: i32, owner: u32, group: u32) -> i32;
+            fn flock(fd: std::os::raw::c_int, operation: std::os::raw::c_int) -> std::os::raw::c_int;
+        }
+        const LOCK_EX: std::os::raw::c_int = 2;
+        const LOCK_UN: std::os::raw::c_int = 8;
+
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        if unsafe { geteuid() } == 0 {
+            if let Ok(meta) = fs::symlink_metadata(parent) {
+                if meta.is_dir() && !meta.file_type().is_symlink() {
+                    let uid = meta.uid();
+                    let gid = meta.gid();
+                    if uid != 0 {
+                        let _ = unsafe { fchown(file.as_raw_fd(), uid, gid) };
+                    }
+                }
+            }
+        }
+        let fd = file.as_raw_fd();
+        loop {
+            if unsafe { flock(fd, LOCK_EX) } == 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        struct FlockGuard(std::os::raw::c_int);
+        impl Drop for FlockGuard {
+            fn drop(&mut self) {
+                let _ = unsafe { flock(self.0, LOCK_UN) };
+            }
+        }
+        let _guard = FlockGuard(fd);
+        f()
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct Overlapped {
+            internal: usize,
+            internal_high: usize,
+            offset: u32,
+            offset_high: u32,
+            h_event: *mut std::ffi::c_void,
+        }
+        extern "system" {
+            fn LockFileEx(
+                h_file: *mut std::ffi::c_void,
+                dw_flags: u32,
+                dw_reserved: u32,
+                n_number_of_bytes_to_lock_low: u32,
+                n_number_of_bytes_to_lock_high: u32,
+                lp_overlapped: *mut Overlapped,
+            ) -> i32;
+            fn UnlockFileEx(
+                h_file: *mut std::ffi::c_void,
+                dw_reserved: u32,
+                n_number_of_bytes_to_unlock_low: u32,
+                n_number_of_bytes_to_unlock_high: u32,
+                lp_overlapped: *mut Overlapped,
+            ) -> i32;
+        }
+        const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+        let handle = file.as_raw_handle() as *mut std::ffi::c_void;
+        let mut ov = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            h_event: std::ptr::null_mut(),
+        };
+        if unsafe { LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &mut ov) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        struct WinLockGuard(*mut std::ffi::c_void);
+        impl Drop for WinLockGuard {
+            fn drop(&mut self) {
+                let mut ov = Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: std::ptr::null_mut(),
+                };
+                let _ = unsafe { UnlockFileEx(self.0, 0, 1, 0, &mut ov) };
+            }
+        }
+        let _guard = WinLockGuard(handle);
+        f()
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        f()
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -473,6 +618,26 @@ impl MultiNetworkConfig {
 
     pub fn load_default() -> Self {
         Self::load_or_migrate(&Self::default_path(), &DeviceConfig::default_path())
+    }
+
+    /// Runs a load-modify-save cycle on `multi_path` serialized across processes via
+    /// an exclusive advisory file lock on `<multi_path>.lock`.
+    pub fn update_locked<T, F>(
+        multi_path: &Path,
+        legacy_path: &Path,
+        f: F,
+    ) -> Result<T, std::io::Error>
+    where
+        F: FnOnce(&mut Self) -> (T, bool),
+    {
+        with_config_file_lock(multi_path, || {
+            let mut multi = Self::load_or_migrate(multi_path, legacy_path);
+            let (out, changed) = f(&mut multi);
+            if changed {
+                multi.save(multi_path)?;
+            }
+            Ok(out)
+        })
     }
 
     pub fn upsert_profile(&mut self, cfg: DeviceConfig, enabled: bool) {
@@ -579,6 +744,9 @@ impl DeviceConfig {
     }
 
     pub fn ws_url(&self) -> String {
+        if !validate_network_id(&self.network_id) {
+            return String::new();
+        }
         let base = self.control_url.trim_end_matches('/');
         if !is_allowed_control_url(base) {
             return String::new();
@@ -594,7 +762,8 @@ impl DeviceConfig {
     }
 
     pub fn load_keypair(&self) -> Result<WirebeamKeypair, CryptoError> {
-        WirebeamKeypair::load_or_generate(Path::new(&self.private_key_path))
+        let key_path = self.validate_private_key_path()?;
+        WirebeamKeypair::load_or_generate(&key_path)
     }
 }
 
@@ -770,6 +939,27 @@ mod tests {
         assert!(!validate_network_id(""));
         assert!(!validate_network_id("../evil"));
         assert!(!validate_network_id("a/b"));
+
+        // ws_url rejects invalid network_id.
+        let mut bad_net = sample_cfg("https://app.wirebeam.io");
+        bad_net.network_id = "../evil".into();
+        assert_eq!(bad_net.ws_url(), "");
+
+        // load_keypair enforces private_key_path confinement.
+        let outside_key = sample_cfg("https://app.wirebeam.io");
+        assert!(outside_key.load_keypair().is_err());
+
+        // Cross-process advisory lock helper serializes load-modify-save updates.
+        let lock_multi = base.join("networks.json");
+        let lock_legacy = base.join("state.json");
+        MultiNetworkConfig::update_locked(&lock_multi, &lock_legacy, |m| {
+            m.upsert_profile(sample_cfg("https://app.wirebeam.io"), true);
+            ((), true)
+        })
+        .unwrap();
+        let loaded = MultiNetworkConfig::load(&lock_multi).unwrap();
+        assert_eq!(loaded.networks.len(), 1);
+        assert!(base.join("networks.json.lock").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -75,7 +75,7 @@ export type TunnelJoinedRow = {
   target_scheme: TunnelScheme;
   access_mode: TunnelAccessMode;
   enabled: number;
-  created_by: string;
+  created_by: string | null;
   created_at: number;
   updated_at: number;
   custom_hostname?: string | null;
@@ -105,7 +105,7 @@ export function rowToTunnel(
     target_scheme: TunnelScheme;
     access_mode: TunnelAccessMode;
     enabled: number;
-    created_by: string;
+    created_by: string | null;
     created_at: number;
     updated_at: number;
     custom_hostname?: string | null;
@@ -589,7 +589,12 @@ export async function handleTunnelAuthHandoff(request: Request, env: Env): Promi
     const publicBase = getPublicBaseUrl(env, request.url);
     if (wantsHtml(request)) {
       const loginUrl = `${publicBase}/?next=${encodeURIComponent(request.url)}`;
-      return Response.redirect(loginUrl, 302);
+      const redirHeaders = new Headers({
+        Location: loginUrl,
+        "Cache-Control": "no-store",
+      });
+      applyTunnelSecurityHeaders(redirHeaders, { noReferrer: true, denyFrame: true });
+      return new Response(null, { status: 302, headers: redirHeaders });
     }
     return renderTunnelError(401, "Unauthorized", "Please sign in to Wirebeam first.", request);
   }
@@ -776,6 +781,8 @@ async function proxyTunnelRequest(
         } catch {
           return renderTunnelError(403, "Forbidden", "Invalid Origin header.", request);
         }
+      } else if (secFetchSite !== "same-origin") {
+        return renderTunnelError(403, "Forbidden", "Cross-origin tunnel request rejected.", request);
       }
     }
     authedUserId = verified.sub;

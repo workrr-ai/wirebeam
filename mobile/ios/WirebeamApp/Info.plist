@@ -19,6 +19,6 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>WirebeamKeychainAccessGroup</key>
-	<string>$(AppIdentifierPrefix)group.io.wirebeam.app</string>
+	<string>$(DEVELOPMENT_TEAM).group.io.wirebeam.app</string>
 </dict>
 </plist>

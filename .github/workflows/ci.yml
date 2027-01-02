@@ -34,6 +34,7 @@ jobs:
           check_pair packaging/android/WirebeamVpnService.kt mobile/android/app/src/main/java/io/wirebeam/app/WirebeamVpnService.kt
           check_pair packaging/android/AndroidManifest.xml mobile/android/app/src/main/AndroidManifest.xml
           check_pair packaging/apple/Wirebeam.entitlements mobile/ios/WirebeamApp/Wirebeam.entitlements
+          check_pair packaging/apple/Wirebeam.entitlements mobile/ios/PacketTunnelExtension/PacketTunnelExtension.entitlements
           echo "All duplicated file pairs are byte-for-byte identical."
 
   control-plane:

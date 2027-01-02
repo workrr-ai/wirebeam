@@ -28,7 +28,7 @@ An exit node is any approved Wirebeam device (for example, a small VPS with a st
 
 On every release tag, `.github/workflows/release.yml` automatically builds and publishes mobile artifacts to Cloudflare R2 (`https://wirebeam.io/releases/`):
 
-- **Android APK:** `Wirebeam-android.apk` (unsigned release APK; plus `Wirebeam-android-debug.apk` for direct sideload testing) and `Wirebeam-android.sha256`.
+- **Android APK:** `Wirebeam-android.apk` (signed release APK; `release.yml` fails closed if Android signing secrets are absent and does not publish debug APKs) and `Wirebeam-android.sha256`.
 - **iOS XCFramework:** `WirebeamFFI-ios.xcframework.zip` (`aarch64-apple-ios`, `aarch64-apple-ios-sim`, and universal macOS) and `WirebeamFFI-ios.sha256`.
 
 ## Building the iOS Client

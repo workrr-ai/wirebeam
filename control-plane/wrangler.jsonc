@@ -93,6 +93,11 @@
       "name": "AUTH_LIMITER",
       "namespace_id": "2001",
       "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "TURN_LIMITER",
+      "namespace_id": "2003",
+      "simple": { "limit": 180, "period": 60 }
     }
   ],
   "vars": {
@@ -148,6 +153,11 @@
           "name": "AUTH_LIMITER",
           "namespace_id": "2002",
           "simple": { "limit": 20, "period": 60 }
+        },
+        {
+          "name": "TURN_LIMITER",
+          "namespace_id": "2004",
+          "simple": { "limit": 180, "period": 60 }
         }
       ],
       "vars": {
@@ -162,8 +172,10 @@
   }
   // Secrets (set via `wrangler secret put <NAME>`):
   // - JWT_SECRET (set)
+  // - JWT_SECRET_PREVIOUS (optional — previous JWT signing secret for zero-downtime key rotation)
   // - TURN_KEY_ID (Phase 2 — Cloudflare Realtime TURN)
   // - TURN_API_TOKEN (Phase 2 — Cloudflare Realtime TURN)
   // - TURNSTILE_SECRET_KEY (optional — magic link bot protection)
+  // - ALERT_WEBHOOK_SECRET (optional — HMAC-SHA256 signing secret for outbound alert webhooks)
   // Hosted Pro secrets (STRIPE_*, BYOC_ENCRYPTION_KEY, ADMIN_BOOTSTRAP_SECRET) live exclusively on `wirebeam-cloud`.
 }

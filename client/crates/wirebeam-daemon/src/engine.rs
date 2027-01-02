@@ -4,8 +4,9 @@ use crate::routes::{
     apply_bypass_host_routes, apply_exit_node_ipv6_killswitch, apply_exit_node_routes,
     apply_mesh_routes, apply_scoped_egress_route, cidr_contains, cidrs_overlap,
     cleanup_bypass_host_routes, cleanup_exit_node_ipv6_killswitch, cleanup_exit_node_routes,
-    cleanup_mesh_routes, cleanup_scoped_egress_route, disable_exit_node_nat,
-    enable_exit_node_nat, is_external_routable_ipv4, parse_ipv4_cidr,
+    cleanup_mesh_routes, cleanup_scoped_egress_route, detect_default_gateway,
+    disable_exit_node_nat, enable_exit_node_nat, is_external_routable_ipv4, parse_ipv4_cidr,
+    should_enable_exit_ipv6_killswitch,
 };
 use crate::tun_device::TunConfig;
 use boringtun::noise::TunnResult;
@@ -467,11 +468,11 @@ fn evict_stale_peers(
 /// RFC 1071 16-bit one's-complement Internet checksum.
 fn internet_checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    let mut chunks = data.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+    let (pairs, rem) = data.as_chunks::<2>();
+    for &[a, b] in pairs {
+        sum += u16::from_be_bytes([a, b]) as u32;
     }
-    if let Some(&last) = chunks.remainder().first() {
+    if let Some(&last) = rem.first() {
         sum += (last as u32) << 8;
     }
     while (sum >> 16) != 0 {
@@ -605,14 +606,9 @@ pub(crate) fn should_accept_inbound_ipv4_sorted(
     }
     if meta.dst_ip != self_ip {
         // Only an enabled exit node may forward internet-bound traffic from a peer,
-        // and never bounce packets toward another mesh IP, loopback, link-local/IMDS, or RFC1918.
-        let blocked_dst = dst_same_mesh
-            || meta.dst_ip.is_link_local()
-            || meta.dst_ip.is_loopback()
-            || meta.dst_ip.is_private()
-            || meta.dst_ip.is_unspecified()
-            || meta.dst_ip.is_broadcast()
-            || meta.dst_ip.is_multicast();
+        // and never bounce packets toward another mesh IP or any non-public IPv4 range
+        // (loopback, link-local/IMDS, RFC1918, CGNAT 100.64/10, benchmark, reserved, multicast).
+        let blocked_dst = dst_same_mesh || !is_external_routable_ipv4(meta.dst_ip);
         if !self_is_exit_node || meta.src_ip != peer_ipv4 || blocked_dst {
             return false;
         }
@@ -629,7 +625,7 @@ pub(crate) fn should_accept_inbound_ipv4_sorted(
         if allowed {
             if let Some(ct) = conntrack {
                 // Record internet-bound flow forwarded by exit node so return traffic passes default-deny.
-                ct.record_outbound_meta(&meta, now);
+                ct.record_inbound_meta(&meta, peer_ipv4, now);
             }
         }
         return allowed;
@@ -649,7 +645,7 @@ pub(crate) fn should_accept_inbound_ipv4_sorted(
             default_action,
         ) == RuleAction::Allow;
         if allowed {
-            ct.record_outbound_meta(&meta, now);
+            ct.record_inbound_meta(&meta, peer_ipv4, now);
         }
         return allowed;
     }
@@ -1058,6 +1054,8 @@ pub async fn run_mesh_engine(
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<ControlCommand>(512);
     let (turn_creds_tx, mut turn_creds_rx) = mpsc::channel::<TurnCredsResponsePayload>(16);
+    let (turn_alloc_tx, mut turn_alloc_rx) =
+        mpsc::channel::<Result<(TurnSession, u64), String>>(2);
     let (tunnel_tx, tunnel_rx) = mpsc::channel::<TunnelInboundEvent>(64);
     let (attest_tx, attest_rx) = mpsc::channel::<AttestResponsePayload>(32);
     let (portmap_tx, mut portmap_rx) = mpsc::channel::<Option<PortMapping>>(8);
@@ -1118,6 +1116,8 @@ pub async fn run_mesh_engine(
     let active_dns_state = Arc::new(std::sync::Mutex::new((cfg.dns_suffix.clone(), true)));
     let active_ai_enabled = Arc::new(std::sync::Mutex::new(false));
     let active_ai_task = Arc::new(std::sync::Mutex::new(None::<tokio::task::JoinHandle<()>>));
+    let turn_alloc_task = Arc::new(std::sync::Mutex::new(None::<tokio::task::JoinHandle<()>>));
+    let routes_op_lock = Arc::new(std::sync::Mutex::new(()));
     let active_exit_nat = Arc::new(std::sync::Mutex::new(None::<String>));
     let active_exit_routes = Arc::new(std::sync::Mutex::new(None::<(String, Vec<Ipv4Addr>, bool)>));
     let active_scoped_routes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1167,30 +1167,13 @@ pub async fn run_mesh_engine(
         active_dns_state: Arc<std::sync::Mutex<(String, bool)>>,
         active_ai_enabled: Arc<std::sync::Mutex<bool>>,
         active_ai_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+        turn_alloc_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+        routes_op_lock: Arc<std::sync::Mutex<()>>,
         active_exit_nat: Arc<std::sync::Mutex<Option<String>>>,
         active_exit_routes: Arc<std::sync::Mutex<ExitRoutesState>>,
         active_scoped_routes: Arc<std::sync::Mutex<Vec<String>>>,
         dry_run: bool,
         cleaned_up: bool,
-    }
-
-    impl EngineGuard {
-        fn snapshot_teardown(&self) -> (String, bool, bool, ExitRoutesState, Vec<String>, Option<String>) {
-            let (suffix, dns_enabled) = self
-                .active_dns_state
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let ai_enabled = self.active_ai_enabled.lock().map(|g| *g).unwrap_or(false);
-            let exit_routes = self.active_exit_routes.lock().ok().and_then(|mut g| g.take());
-            let scoped_routes = self
-                .active_scoped_routes
-                .lock()
-                .map(|mut g| g.drain(..).collect())
-                .unwrap_or_default();
-            let exit_nat = self.active_exit_nat.lock().ok().and_then(|mut g| g.take());
-            (suffix, dns_enabled, ai_enabled, exit_routes, scoped_routes, exit_nat)
-        }
     }
 
     impl Drop for EngineGuard {
@@ -1199,6 +1182,11 @@ pub async fn run_mesh_engine(
             self.tunnel_worker_task.abort();
             self.attest_task.abort();
             if let Ok(mut g) = self.active_ai_task.lock() {
+                if let Some(h) = g.take() {
+                    h.abort();
+                }
+            }
+            if let Ok(mut g) = self.turn_alloc_task.lock() {
                 if let Some(h) = g.take() {
                     h.abort();
                 }
@@ -1218,13 +1206,30 @@ pub async fn run_mesh_engine(
                 return;
             }
             // Offload emergency cleanup off Tokio worker thread on unexpected abort/panic.
-            let (suffix, dns_enabled, ai_enabled, exit_routes, scoped_routes, exit_nat) =
-                self.snapshot_teardown();
+            // Wait for any in-flight blocking route/NAT setup to record & finish before tearing down.
+            let op_lock = Arc::clone(&self.routes_op_lock);
+            let active_dns = Arc::clone(&self.active_dns_state);
+            let active_ai = Arc::clone(&self.active_ai_enabled);
+            let active_er = Arc::clone(&self.active_exit_routes);
+            let active_sr = Arc::clone(&self.active_scoped_routes);
+            let active_en = Arc::clone(&self.active_exit_nat);
             let iface = self.iface.clone();
             let mesh_cidr = self.mesh_cidr.clone();
             let dns_addr = self.dns_addr.clone();
             let dry_run = self.dry_run;
             let _ = std::thread::spawn(move || {
+                let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let (suffix, dns_enabled) = active_dns
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let ai_enabled = active_ai.lock().map(|g| *g).unwrap_or(false);
+                let exit_routes = active_er.lock().ok().and_then(|mut g| g.take());
+                let scoped_routes = active_sr
+                    .lock()
+                    .map(|mut g| g.drain(..).collect())
+                    .unwrap_or_default();
+                let exit_nat = active_en.lock().ok().and_then(|mut g| g.take());
                 run_sync_teardown(
                     iface,
                     mesh_cidr,
@@ -1254,6 +1259,8 @@ pub async fn run_mesh_engine(
         active_dns_state: Arc::clone(&active_dns_state),
         active_ai_enabled: Arc::clone(&active_ai_enabled),
         active_ai_task: Arc::clone(&active_ai_task),
+        turn_alloc_task: Arc::clone(&turn_alloc_task),
+        routes_op_lock: Arc::clone(&routes_op_lock),
         active_exit_nat: Arc::clone(&active_exit_nat),
         active_exit_routes: Arc::clone(&active_exit_routes),
         active_scoped_routes: Arc::clone(&active_scoped_routes),
@@ -1461,31 +1468,21 @@ pub async fn run_mesh_engine(
             Some(creds) = turn_creds_rx.recv() => {
                 turn_request_inflight_since = None;
                 if creds.ok {
-                    match TurnSession::allocate(&creds.urls, creds.username, creds.credential).await {
-                        Ok(mut ts) => {
-                            ts.set_credential_ttl(creds.ttl_seconds);
-                            println!(
-                                "Cloudflare Realtime TURN allocated ({}): {} via {}",
-                                ts.transport_kind, ts.relayed_addr, ts.server_addr
-                            );
-                            let next_eps = build_endpoint_list_with_mapped(
-                                reflexive_addr,
-                                mapped_addr,
-                                &last_local_eps,
-                                Some(ts.relayed_addr),
-                            );
-                            if next_eps != local_endpoints {
-                                local_endpoints = next_eps;
-                                let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
-                                    endpoints: local_endpoints.clone(),
-                                    nat_type: local_nat_type.clone(),
-                                });
-                            }
-                            turn_session = Some(ts);
-                        }
-                        Err(err) => {
-                            last_turn_retry = Some(Instant::now());
-                            eprintln!("TURN allocation failed ({err}); direct P2P WireGuard still active.");
+                    // Allocate TURN off the main packet pump so slow/blocked relays never stall P2P WG.
+                    let tx = turn_alloc_tx.clone();
+                    let urls = creds.urls;
+                    let username = creds.username;
+                    let credential = creds.credential;
+                    let ttl_seconds = creds.ttl_seconds;
+                    let h = tokio::spawn(async move {
+                        let res = TurnSession::allocate(&urls, username, credential)
+                            .await
+                            .map(|ts| (ts, ttl_seconds));
+                        let _ = tx.send(res).await;
+                    });
+                    if let Ok(mut g) = turn_alloc_task.lock() {
+                        if let Some(prev) = g.replace(h) {
+                            prev.abort();
                         }
                     }
                 } else if creds.code.as_deref() == Some("turn_not_configured") {
@@ -1502,8 +1499,44 @@ pub async fn run_mesh_engine(
                     );
                 }
             }
+            Some(alloc_res) = turn_alloc_rx.recv() => {
+                if let Ok(mut g) = turn_alloc_task.lock() {
+                    *g = None;
+                }
+                match alloc_res {
+                    Ok((mut ts, ttl_seconds)) => {
+                        ts.set_credential_ttl(ttl_seconds);
+                        println!(
+                            "Cloudflare Realtime TURN allocated ({}): {} via {}",
+                            ts.transport_kind, ts.relayed_addr, ts.server_addr
+                        );
+                        let next_eps = build_endpoint_list_with_mapped(
+                            reflexive_addr,
+                            mapped_addr,
+                            &last_local_eps,
+                            Some(ts.relayed_addr),
+                        );
+                        if next_eps != local_endpoints {
+                            local_endpoints = next_eps;
+                            let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                                endpoints: local_endpoints.clone(),
+                                nat_type: local_nat_type.clone(),
+                            });
+                        }
+                        turn_session = Some(ts);
+                    }
+                    Err(err) => {
+                        last_turn_retry = Some(Instant::now());
+                        eprintln!("TURN allocation failed ({err}); direct P2P WireGuard still active.");
+                    }
+                }
+            }
             _ = tick.tick() => {
                 let tick_now = Instant::now();
+                let turn_alloc_inflight = turn_alloc_task
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
                 // Auto-expire stuck TURN requests after 15s so TURN can never deadlock permanently.
                 if turn_request_inflight_since.is_some() && !turn_inflight_active(turn_request_inflight_since, tick_now) {
                     turn_request_inflight_since = None;
@@ -1516,6 +1549,7 @@ pub async fn run_mesh_engine(
                 if let Some(ts) = turn_session.as_mut() {
                     ts.maybe_refresh().await;
                     if ts.needs_reauth()
+                        && !turn_alloc_inflight
                         && !turn_inflight_active(turn_request_inflight_since, tick_now)
                         && last_turn_retry
                             .map(|t| tick_now.duration_since(t) >= TURN_RETRY_COOLDOWN)
@@ -1530,7 +1564,8 @@ pub async fn run_mesh_engine(
                         turn_request_inflight_since = Some(tick_now);
                         last_turn_retry = Some(tick_now);
                     }
-                } else if !turn_inflight_active(turn_request_inflight_since, tick_now)
+                } else if !turn_alloc_inflight
+                    && !turn_inflight_active(turn_request_inflight_since, tick_now)
                     && peers.values().any(|ap| ap.use_relay)
                     && last_turn_retry
                         .map(|t| tick_now.duration_since(t) >= TURN_RETRY_COOLDOWN)
@@ -1585,26 +1620,42 @@ pub async fn run_mesh_engine(
                 if let Some(action) = need_nat_action {
                     let i = actual_iface.clone();
                     let mc = mesh_cidr.clone();
+                    let op_lock = Arc::clone(&routes_op_lock);
+                    let nat_state = Arc::clone(&active_exit_nat);
                     match action {
                         None => {
-                            let res = tokio::task::spawn_blocking(move || {
-                                enable_exit_node_nat(&i, &mc, dry_run)
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+                                // Record pending NAT teardown state BEFORE applying rules so
+                                // EngineGuard::drop cleans up even if the engine task is aborted.
+                                if cfg!(target_os = "linux") {
+                                    let wan_opt = if dry_run {
+                                        Some("eth0".to_string())
+                                    } else {
+                                        detect_default_gateway().map(|(_, d)| d)
+                                    };
+                                    if let Some(ref wan) = wan_opt {
+                                        if let Ok(mut g) = nat_state.lock() {
+                                            *g = Some(wan.clone());
+                                        }
+                                    }
+                                }
+                                let res = enable_exit_node_nat(&i, &mc, dry_run);
+                                if let Ok(mut g) = nat_state.lock() {
+                                    *g = res;
+                                }
                             })
-                            .await
-                            .ok()
-                            .flatten();
-                            if let Ok(mut g) = active_exit_nat.lock() {
-                                *g = res;
-                            }
+                            .await;
                         }
                         Some(wan_iface) => {
                             let _ = tokio::task::spawn_blocking(move || {
+                                let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
                                 disable_exit_node_nat(&i, &mc, &wan_iface, dry_run);
+                                if let Ok(mut g) = nat_state.lock() {
+                                    *g = None;
+                                }
                             })
                             .await;
-                            if let Ok(mut g) = active_exit_nat.lock() {
-                                *g = None;
-                            }
                         }
                     }
                 }
@@ -1616,16 +1667,19 @@ pub async fn run_mesh_engine(
                 if prev_exit_id != cur_active_exit {
                     if let Some((_prev_id, prev_bypass, prev_ipv6_ks)) = prev_exit_state {
                         let i = actual_iface.clone();
+                        let op_lock = Arc::clone(&routes_op_lock);
+                        let exit_state = Arc::clone(&active_exit_routes);
                         let _ = tokio::task::spawn_blocking(move || {
+                            let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
                             if prev_ipv6_ks {
                                 cleanup_exit_node_ipv6_killswitch(dry_run);
                             }
                             cleanup_exit_node_routes(&i, &prev_bypass, dry_run);
+                            if let Ok(mut g) = exit_state.lock() {
+                                *g = None;
+                            }
                         })
                         .await;
-                        if let Ok(mut g) = active_exit_routes.lock() {
-                            *g = None;
-                        }
                     }
                     if let Some(ref exit_id) = cur_active_exit {
                         if let Some(exit_peer) = snapshot
@@ -1644,16 +1698,23 @@ pub async fn run_mesh_engine(
                                 turn_server,
                             );
                             let i = actual_iface.clone();
-                            let (installed, ipv6_ks) = tokio::task::spawn_blocking(move || {
+                            let eid = exit_id.clone();
+                            let op_lock = Arc::clone(&routes_op_lock);
+                            let exit_state = Arc::clone(&active_exit_routes);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+                                // Record pending routes + kill-switch BEFORE mutating OS routing table.
+                                let pending_ks = should_enable_exit_ipv6_killswitch();
+                                if let Ok(mut g) = exit_state.lock() {
+                                    *g = Some((eid.clone(), bypass.clone(), pending_ks));
+                                }
                                 let inst = apply_exit_node_routes(&i, &bypass, dry_run);
                                 let ks = apply_exit_node_ipv6_killswitch(dry_run);
-                                (inst, ks)
+                                if let Ok(mut g) = exit_state.lock() {
+                                    *g = Some((eid, inst, ks));
+                                }
                             })
-                            .await
-                            .unwrap_or_default();
-                            if let Ok(mut g) = active_exit_routes.lock() {
-                                *g = Some((exit_id.clone(), installed, ipv6_ks));
-                            }
+                            .await;
                         }
                     }
                 } else if let (Some(exit_id), Some((_, prev_bypass, prev_ipv6_ks))) =
@@ -1691,18 +1752,31 @@ pub async fn run_mesh_engine(
                                 .copied()
                                 .filter(|ip| !desired_bypass.contains(ip))
                                 .collect();
+                            let mut union_bypass = prev_bypass.clone();
+                            for &ip in &to_add {
+                                if !union_bypass.contains(&ip) {
+                                    union_bypass.push(ip);
+                                }
+                            }
+                            let eid = exit_id.clone();
+                            let op_lock = Arc::clone(&routes_op_lock);
+                            let exit_state = Arc::clone(&active_exit_routes);
                             let _ = tokio::task::spawn_blocking(move || {
+                                let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
                                 if !to_add.is_empty() {
+                                    if let Ok(mut g) = exit_state.lock() {
+                                        *g = Some((eid.clone(), union_bypass, prev_ipv6_ks));
+                                    }
                                     let _ = apply_bypass_host_routes(&to_add, dry_run);
                                 }
                                 if !to_del.is_empty() {
                                     cleanup_bypass_host_routes(&to_del, dry_run);
                                 }
+                                if let Ok(mut g) = exit_state.lock() {
+                                    *g = Some((eid, desired_bypass, prev_ipv6_ks));
+                                }
                             })
                             .await;
-                            if let Ok(mut g) = active_exit_routes.lock() {
-                                *g = Some((exit_id.clone(), desired_bypass, prev_ipv6_ks));
-                            }
                         }
                     }
                 }
@@ -1742,23 +1816,35 @@ pub async fn run_mesh_engine(
                     });
                     if let Some((old_list, new_list)) = scoped_diff {
                         let i = actual_iface.clone();
-                        let nl = new_list.clone();
+                        let op_lock = Arc::clone(&routes_op_lock);
+                        let scoped_state = Arc::clone(&active_scoped_routes);
+                        let mut union_list = old_list.clone();
+                        for cidr in &new_list {
+                            if !union_list.contains(cidr) {
+                                union_list.push(cidr.clone());
+                            }
+                        }
                         let _ = tokio::task::spawn_blocking(move || {
+                            let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+                            // Record union before applying so EngineGuard::drop cleans up on abort.
+                            if let Ok(mut g) = scoped_state.lock() {
+                                *g = union_list;
+                            }
                             for old_cidr in &old_list {
-                                if !nl.contains(old_cidr) {
+                                if !new_list.contains(old_cidr) {
                                     cleanup_scoped_egress_route(&i, old_cidr, dry_run);
                                 }
                             }
-                            for new_cidr in &nl {
+                            for new_cidr in &new_list {
                                 if !old_list.contains(new_cidr) {
                                     apply_scoped_egress_route(&i, new_cidr, dry_run);
                                 }
                             }
+                            if let Ok(mut g) = scoped_state.lock() {
+                                *g = new_list;
+                            }
                         })
                         .await;
-                        if let Ok(mut g) = active_scoped_routes.lock() {
-                            *g = new_list;
-                        }
                     }
                 }
                 // Live-sync OS split-DNS whenever control plane pushes a new suffix or BeamDNS toggle.
@@ -2504,7 +2590,12 @@ pub async fn run_mesh_engine(
                                 nat_type: local_nat_type.clone(),
                             });
                         }
-                        if !turn_inflight_active(turn_request_inflight_since, now)
+                        let turn_alloc_inflight = turn_alloc_task
+                            .lock()
+                            .map(|g| g.is_some())
+                            .unwrap_or(false);
+                        if !turn_alloc_inflight
+                            && !turn_inflight_active(turn_request_inflight_since, now)
                             && last_turn_retry
                                 .map(|t| now.duration_since(t) >= TURN_RETRY_COOLDOWN)
                                 .unwrap_or(true)
@@ -2599,21 +2690,24 @@ pub async fn run_mesh_engine(
                         let pkt = &recv_buf[..n];
                         let now = Instant::now();
 
-                        // 1. Intercept asynchronous dual-STUN probe responses before WireGuard dispatch.
+                        // 1. Intercept asynchronous dual-STUN probe responses before WireGuard dispatch,
+                        // verifying the response came from the queried STUN server address.
                         let mut handled_stun = false;
                         let mut new_reflexive = false;
-                        if let Some(tx) = pending_stun_primary {
-                            if let Some(addr) = parse_stun_binding_response(pkt, &tx) {
-                                pending_stun_primary = None;
-                                stun_primary_res = Some(addr);
-                                if reflexive_addr != Some(addr) {
-                                    new_reflexive = true;
+                        if Some(src) == primary_stun {
+                            if let Some(tx) = pending_stun_primary {
+                                if let Some(addr) = parse_stun_binding_response(pkt, &tx) {
+                                    pending_stun_primary = None;
+                                    stun_primary_res = Some(addr);
+                                    if reflexive_addr != Some(addr) {
+                                        new_reflexive = true;
+                                    }
+                                    reflexive_addr = Some(addr);
+                                    handled_stun = true;
                                 }
-                                reflexive_addr = Some(addr);
-                                handled_stun = true;
                             }
                         }
-                        if !handled_stun {
+                        if !handled_stun && Some(src) == secondary_stun {
                             if let Some(tx) = pending_stun_secondary {
                                 if let Some(addr) = parse_stun_binding_response(pkt, &tx) {
                                     pending_stun_secondary = None;
@@ -2752,14 +2846,35 @@ pub async fn run_mesh_engine(
             h.abort();
         }
     }
+    if let Ok(mut g) = guard.turn_alloc_task.lock() {
+        if let Some(h) = g.take() {
+            h.abort();
+        }
+    }
     guard.attest_hub.write().await.remove(&guard.network_id);
     drop(peers);
-    let (suffix, dns_enabled, ai_enabled, exit_routes, scoped_routes, exit_nat) =
-        guard.snapshot_teardown();
+    let op_lock = Arc::clone(&guard.routes_op_lock);
+    let active_dns = Arc::clone(&guard.active_dns_state);
+    let active_ai = Arc::clone(&guard.active_ai_enabled);
+    let active_er = Arc::clone(&guard.active_exit_routes);
+    let active_sr = Arc::clone(&guard.active_scoped_routes);
+    let active_en = Arc::clone(&guard.active_exit_nat);
     let iface = guard.iface.clone();
     let mc = guard.mesh_cidr.clone();
     let da = guard.dns_addr.clone();
     let _ = tokio::task::spawn_blocking(move || {
+        let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (suffix, dns_enabled) = active_dns
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let ai_enabled = active_ai.lock().map(|g| *g).unwrap_or(false);
+        let exit_routes = active_er.lock().ok().and_then(|mut g| g.take());
+        let scoped_routes = active_sr
+            .lock()
+            .map(|mut g| g.drain(..).collect())
+            .unwrap_or_default();
+        let exit_nat = active_en.lock().ok().and_then(|mut g| g.take());
         run_sync_teardown(
             iface,
             mc,
@@ -2822,12 +2937,18 @@ mod security_tests {
         let imds_dst = make_ipv4([10, 13, 0, 2], [169, 254, 169, 254], 6, 80, 0);
         let loopback_dst = make_ipv4([10, 13, 0, 2], [127, 0, 0, 1], 6, 8080, 0);
         let rfc1918_dst = make_ipv4([10, 13, 0, 2], [192, 168, 1, 1], 6, 443, 0);
+        let cgnat_dst = make_ipv4([10, 13, 0, 2], [100, 64, 0, 10], 6, 443, 0);
+        let bench_dst = make_ipv4([10, 13, 0, 2], [198, 18, 0, 1], 6, 443, 0);
+        let reserved_dst = make_ipv4([10, 13, 0, 2], [240, 0, 0, 1], 6, 443, 0);
         assert!(!should_accept_inbound_ipv4(&internet_dst, peer_ip, false, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
         assert!(should_accept_inbound_ipv4(&internet_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
         assert!(!should_accept_inbound_ipv4(&wrong_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
         assert!(!should_accept_inbound_ipv4(&imds_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
         assert!(!should_accept_inbound_ipv4(&loopback_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
         assert!(!should_accept_inbound_ipv4(&rfc1918_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&cgnat_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&bench_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&reserved_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
         let deny_443 = vec![AccessRule {
             id: "deny_443".into(),
             src_tag: "*".into(),

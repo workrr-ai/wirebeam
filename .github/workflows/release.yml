@@ -79,12 +79,74 @@ jobs:
         shell: bash
         env:
           WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEYCHAIN_PROFILE: ${{ secrets.NOTARY_KEYCHAIN_PROFILE }}
+          NOTARY_API_KEY_P8_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
           MATRIX_TARGET: ${{ matrix.target }}
           WIREBEAM_OUT_DIR: dist
         run: |
+          set -euo pipefail
           mkdir -p dist
           P="$CHANNEL_PREFIX"
+          TEMP_KEYCHAIN=""
+          TEMP_P12=""
+          TEMP_NOTARY_KEY=""
+          cleanup_signing() {
+            rm -f "${TEMP_P12:-}" "${TEMP_NOTARY_KEY:-}"
+            if [[ -n "${TEMP_KEYCHAIN:-}" ]]; then
+              security delete-keychain "$TEMP_KEYCHAIN" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_signing EXIT
+
+          if [[ "$P" != "dev-" ]]; then
+            export RELEASE_BUILD=1
+            if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+              echo "Error: CODESIGN_IDENTITY must be configured for production macOS releases." >&2
+              exit 1
+            fi
+            HAS_NOTARY=0
+            if [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+              HAS_NOTARY=1
+            elif [[ -n "${NOTARY_API_KEY_P8_BASE64:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER_ID:-}" ]]; then
+              HAS_NOTARY=1
+            elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+              HAS_NOTARY=1
+            fi
+            if [[ "$HAS_NOTARY" -ne 1 ]]; then
+              echo "Error: macOS notarization secrets must be configured for production releases (NOTARY_KEYCHAIN_PROFILE, NOTARY_API_KEY_P8_BASE64+NOTARY_KEY_ID+NOTARY_ISSUER_ID, or APPLE_ID+APPLE_TEAM_ID+APPLE_APP_PASSWORD)." >&2
+              exit 1
+            fi
+          fi
+
+          if [[ -n "${MACOS_CERTIFICATE_P12_BASE64:-}" && -n "${MACOS_CERTIFICATE_PASSWORD:-}" ]]; then
+            TEMP_P12="$(mktemp "${RUNNER_TEMP:-/tmp}/wb-cert-XXXXXX.p12")"
+            TEMP_KEYCHAIN="$(mktemp -u "${RUNNER_TEMP:-/tmp}/wb-build-XXXXXX.keychain-db")"
+            KC_PASS="$(openssl rand -hex 24)"
+            printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$TEMP_P12"
+            security create-keychain -p "$KC_PASS" "$TEMP_KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$TEMP_KEYCHAIN"
+            security unlock-keychain -p "$KC_PASS" "$TEMP_KEYCHAIN"
+            security import "$TEMP_P12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$TEMP_KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$TEMP_KEYCHAIN"
+            security list-keychains -d user -s "$TEMP_KEYCHAIN" login.keychain-db
+          fi
+
+          if [[ -n "${NOTARY_API_KEY_P8_BASE64:-}" ]]; then
+            TEMP_NOTARY_KEY="$(mktemp "${RUNNER_TEMP:-/tmp}/wb-notary-XXXXXX.p8")"
+            chmod 600 "$TEMP_NOTARY_KEY"
+            printf '%s' "$NOTARY_API_KEY_P8_BASE64" | base64 --decode > "$TEMP_NOTARY_KEY"
+            export NOTARY_KEY_PATH="$TEMP_NOTARY_KEY"
+          fi
+
           ARCH="aarch64"
           if [[ "$MATRIX_TARGET" == x86_64-* ]]; then ARCH="x86_64"; fi
           ARGS=(--arch "$ARCH")
@@ -103,13 +165,12 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           New-Item -ItemType Directory -Force wintun_tmp | Out-Null
           Invoke-WebRequest -UseBasicParsing -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun_tmp/wintun.zip"
-          if ($env:WINTUN_ZIP_SHA256) {
-            $ActualZipHash = (Get-FileHash -Path "wintun_tmp/wintun.zip" -Algorithm SHA256).Hash.ToLower()
-            if ($ActualZipHash -ne $env:WINTUN_ZIP_SHA256.Trim().ToLower()) {
-              throw "wintun-0.14.1.zip SHA-256 mismatch! Expected $($env:WINTUN_ZIP_SHA256), got $ActualZipHash"
-            }
-            Write-Host "Verified wintun-0.14.1.zip SHA-256."
+          $ExpectedZipHash = if ($env:WINTUN_ZIP_SHA256) { $env:WINTUN_ZIP_SHA256.Trim().ToLower() } else { "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51" }
+          $ActualZipHash = (Get-FileHash -Path "wintun_tmp/wintun.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($ActualZipHash -ne $ExpectedZipHash) {
+            throw "wintun-0.14.1.zip SHA-256 mismatch! Expected $ExpectedZipHash, got $ActualZipHash"
           }
+          Write-Host "Verified wintun-0.14.1.zip SHA-256."
           Expand-Archive -Path "wintun_tmp/wintun.zip" -DestinationPath "wintun_tmp" -Force
           $WintunDll = "wintun_tmp/wintun/bin/amd64/wintun.dll"
           $Sig = Get-AuthenticodeSignature -FilePath $WintunDll
@@ -133,10 +194,14 @@ jobs:
         id: cf
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
         shell: bash
         run: |
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$CHANNEL_PREFIX" != "dev-" ]; then
+            echo "Error: CLOUDFLARE_API_TOKEN must be configured for production latest.json publishing." >&2
+            exit 1
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
@@ -272,10 +337,14 @@ jobs:
         id: cf
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
         shell: bash
         run: |
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$CHANNEL_PREFIX" != "dev-" ]; then
+            echo "Error: CLOUDFLARE_API_TOKEN must be configured for production latest.json publishing." >&2
+            exit 1
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
@@ -358,10 +427,14 @@ jobs:
         id: cf
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
         shell: bash
         run: |
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$CHANNEL_PREFIX" != "dev-" ]; then
+            echo "Error: CLOUDFLARE_API_TOKEN must be configured for production latest.json publishing." >&2
+            exit 1
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
@@ -392,6 +465,8 @@ jobs:
   publish-manifest:
     needs: [build, build-android, build-ios]
     if: always()
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Verify all client build jobs succeeded
@@ -435,10 +510,14 @@ jobs:
         id: cf
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
         shell: bash
         run: |
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$CHANNEL_PREFIX" != "dev-" ]; then
+            echo "Error: CLOUDFLARE_API_TOKEN must be configured for production latest.json publishing." >&2
+            exit 1
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
@@ -454,13 +533,15 @@ jobs:
         if: steps.cf.outputs.enabled == 'true'
         working-directory: control-plane
         run: npm ci
-      - name: Generate and upload latest.json to R2
+      - name: Generate and upload detached signatures and latest.json to R2
         if: steps.cf.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
           CHANNEL_PREFIX: ${{ steps.channel.outputs.prefix }}
           CHANNEL_BUCKET: ${{ steps.channel.outputs.bucket }}
           CHANNEL_BASE_URL: ${{ steps.channel.outputs.base_url }}
@@ -476,6 +557,7 @@ jobs:
           PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           WRANGLER="control-plane/node_modules/wrangler/bin/wrangler.js"
           mkdir -p sha_tmp
+          RELEASE_ATTACHMENTS=()
 
           # Fail closed on production releases if release signing key or public key is missing.
           if [[ "$P" != "dev-" ]]; then
@@ -501,6 +583,35 @@ jobs:
             fi
           }
 
+          sign_file() {
+            local in_file="$1"
+            local out_sig="$2"
+            if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
+              IN_FILE="$in_file" OUT_SIG="$out_sig" node -e '
+                const fs = require("fs");
+                const crypto = require("crypto");
+                const key = crypto.createPrivateKey(process.env.RELEASE_SIGNING_KEY);
+                const sig = crypto.sign(null, fs.readFileSync(process.env.IN_FILE), key).toString("base64");
+                fs.writeFileSync(process.env.OUT_SIG, sig + "\n", "utf8");
+              '
+            fi
+          }
+
+          publish_detached_sigs() {
+            local sha_file="$1"
+            local archive_file="$2"
+            if [[ -z "${RELEASE_SIGNING_KEY:-}" ]]; then
+              return 0
+            fi
+            sign_file "sha_tmp/${sha_file}" "sha_tmp/${sha_file}.sig"
+            node "$WRANGLER" r2 object put "${BUCKET}/${sha_file}.sig" --file="sha_tmp/${sha_file}.sig" --content-type=text/plain --remote
+            RELEASE_ATTACHMENTS+=("sha_tmp/${sha_file}.sig")
+            node "$WRANGLER" r2 object get "${BUCKET}/${archive_file}" --file="sha_tmp/${archive_file}" --remote
+            sign_file "sha_tmp/${archive_file}" "sha_tmp/${archive_file}.sig"
+            node "$WRANGLER" r2 object put "${BUCKET}/${archive_file}.sig" --file="sha_tmp/${archive_file}.sig" --content-type=text/plain --remote
+            RELEASE_ATTACHMENTS+=("sha_tmp/${archive_file}.sig")
+          }
+
           TARGETS=(
             "x86_64-unknown-linux-gnu:tar.gz"
             "aarch64-unknown-linux-gnu:tar.gz"
@@ -520,6 +631,7 @@ jobs:
               HASH="$(awk '{print tolower($1)}' "sha_tmp/${SHA_FILE}")"
               if [[ "$HASH" =~ ^[0-9a-f]{64}$ ]]; then
                 SIG="$(sign_entry "$TARGET" "$HASH")"
+                publish_detached_sigs "$SHA_FILE" "$ARCHIVE_FILE"
                 if [[ -n "$SIG" ]]; then
                   TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$TARGET" --arg u "${BASE_URL}/${ARCHIVE_FILE}" --arg h "$HASH" --arg s "$SIG" '. + {($t): {url: $u, sha256: $h, sig: $s}}')"
                 else
@@ -552,6 +664,7 @@ jobs:
               MHASH="$(awk '{print tolower($1)}' "sha_tmp/${MSHA}")"
               if [[ "$MHASH" =~ ^[0-9a-f]{64}$ ]]; then
                 MSIG="$(sign_entry "$MKEY" "$MHASH")"
+                publish_detached_sigs "$MSHA" "$MARCH"
                 if [[ -n "$MSIG" ]]; then
                   TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$MKEY" --arg u "${BASE_URL}/${MARCH}" --arg h "$MHASH" --arg s "$MSIG" '. + {($t): {url: $u, sha256: $h, sig: $s}}')"
                 else
@@ -573,6 +686,21 @@ jobs:
             exit 1
           fi
 
+          # Publish versioned installer scripts, checksums, and detached Ed25519 signatures.
+          for inst in install.sh install.ps1; do
+            OUT_INST="sha_tmp/${P}${inst}"
+            cp "control-plane/public/${inst}" "$OUT_INST"
+            (cd sha_tmp && sha256sum "${P}${inst}" > "${P}${inst}.sha256")
+            node "$WRANGLER" r2 object put "${BUCKET}/${P}${inst}" --file="$OUT_INST" --content-type=text/plain --remote
+            node "$WRANGLER" r2 object put "${BUCKET}/${P}${inst}.sha256" --file="${OUT_INST}.sha256" --content-type=text/plain --remote
+            RELEASE_ATTACHMENTS+=("$OUT_INST" "${OUT_INST}.sha256")
+            if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
+              sign_file "$OUT_INST" "${OUT_INST}.sig"
+              node "$WRANGLER" r2 object put "${BUCKET}/${P}${inst}.sig" --file="${OUT_INST}.sig" --content-type=text/plain --remote
+              RELEASE_ATTACHMENTS+=("${OUT_INST}.sig")
+            fi
+          done
+
           jq -n \
             --arg version "$VERSION" \
             --arg build "$BUILD" \
@@ -583,3 +711,6 @@ jobs:
             > latest.json
           cat latest.json
           node "$WRANGLER" r2 object put "${BUCKET}/latest.json" --file=latest.json --content-type=application/json --remote
+          if [[ "${#RELEASE_ATTACHMENTS[@]}" -gt 0 ]]; then
+            gh release upload "$REF_NAME" "${RELEASE_ATTACHMENTS[@]}" --clobber
+          fi

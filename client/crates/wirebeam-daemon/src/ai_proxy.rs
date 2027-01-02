@@ -258,11 +258,21 @@ async fn decode_chunked_body(
         if out.len().saturating_add(chunk_len) > MAX_BODY_BYTES {
             return Err((413, "Payload Too Large", "request body too large".into()));
         }
-        let needed = chunk_len
-            .checked_add(2)
-            .ok_or((413, "Payload Too Large", "request body too large".into()))?;
-        while raw.len().saturating_sub(pos) < needed {
-            let mut tmp = [0u8; 8192];
+        // Reserve global budget BEFORE reading chunk payload bytes from the socket,
+        // and stream payload directly into `out` so we never double-buffer in `raw`.
+        budget_guard
+            .try_grow(chunk_len)
+            .map_err(|e| (503, "Service Unavailable", e.to_string()))?;
+
+        let avail = raw.len().saturating_sub(pos);
+        let take = chunk_len.min(avail);
+        if take > 0 {
+            out.extend_from_slice(&raw[pos..pos + take]);
+            pos += take;
+        }
+        let mut remaining = chunk_len - take;
+        while remaining > 0 {
+            let mut tmp = vec![0u8; remaining.min(65536)];
             let n = stream
                 .read(&mut tmp)
                 .await
@@ -274,16 +284,29 @@ async fn decode_chunked_body(
                     "unexpected EOF reading chunk payload".into(),
                 ));
             }
+            out.extend_from_slice(&tmp[..n]);
+            remaining -= n;
+        }
+
+        while raw.len().saturating_sub(pos) < 2 {
+            let mut tmp = [0u8; 64];
+            let n = stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| (400, "Bad Request", e.to_string()))?;
+            if n == 0 {
+                return Err((
+                    400,
+                    "Bad Request",
+                    "unexpected EOF reading chunk terminator".into(),
+                ));
+            }
             raw.extend_from_slice(&tmp[..n]);
         }
-        if &raw[pos + chunk_len..pos + chunk_len + 2] != b"\r\n" {
+        if &raw[pos..pos + 2] != b"\r\n" {
             return Err((400, "Bad Request", "invalid chunk terminator".into()));
         }
-        budget_guard
-            .try_grow(chunk_len)
-            .map_err(|e| (503, "Service Unavailable", e.to_string()))?;
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len + 2;
+        pos += 2;
         line_scan_from = pos;
 
         // Amortized compaction instead of O(N^2) drain on every small chunk.
@@ -500,11 +523,16 @@ async fn handle_client(
             builder = builder.header(k.as_str(), v.as_str());
         }
     }
+    let body_budget_guard = req._budget_guard;
     if !req.body.is_empty() {
         builder = builder.body(req.body);
     }
 
-    let mut upstream_resp = match builder.send().await {
+    let send_res = builder.send().await;
+    // Release request-body budget once upstream send finishes instead of holding it
+    // for the full duration of the streaming response.
+    drop(body_budget_guard);
+    let mut upstream_resp = match send_res {
         Ok(r) => r,
         Err(e) => {
             eprintln!("Wirebeam AI proxy upstream error: {e}");
@@ -823,6 +851,29 @@ mod tests {
         let mut guard2 = budget.try_reserve(0).unwrap();
         assert!(decode_chunked_body(b"", &mut client2, &mut guard2).await.is_err());
         writer2.await.unwrap();
+
+        // Global budget exhaustion rejects chunk BEFORE reading its payload from the socket.
+        let tight_budget = BodyBudget::new(4);
+        let srv3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr3 = srv3.local_addr().unwrap();
+        let writer3 = tokio::spawn(async move {
+            let (mut s, _) = srv3.accept().await.unwrap();
+            let _ = s.write_all(b"10\r\n").await;
+            // Intentionally send zero payload bytes; decode must fail immediately with 503.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let mut client3 = TcpStream::connect(addr3).await.unwrap();
+        let mut guard3 = tight_budget.try_reserve(0).unwrap();
+        let err = tokio::time::timeout(
+            Duration::from_millis(100),
+            decode_chunked_body(b"", &mut client3, &mut guard3),
+        )
+        .await
+        .expect("should reject before waiting for payload bytes")
+        .unwrap_err();
+        assert_eq!(err.0, 503);
+        assert_eq!(tight_budget.used.load(Ordering::SeqCst), 0);
+        writer3.await.unwrap();
     }
 
     #[tokio::test]

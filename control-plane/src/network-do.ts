@@ -454,6 +454,7 @@ export class NetworkDO extends DurableObject<Env> {
   }
 
   private async flushPendingRelayBytes(): Promise<void> {
+    const MAX_FLUSH_CHUNK_BYTES = 1 * 1024 * 1024 * 1024; // Matches recordTurnBytes 1 GiB/direction cap.
     const meta = this.getMetaBatch([
       "owner_user_id",
       "network_id",
@@ -468,6 +469,7 @@ export class NetworkDO extends DurableObject<Env> {
     const ownerUserId = meta.get("owner_user_id");
     const networkId = meta.get("network_id");
     const nodeId = meta.get("pending_relay_node_id") || "__network__";
+    const originalPendingAt = Number(meta.get("pending_relay_at") ?? "0") || Date.now();
     this.deleteMetaKeys([
       "pending_relay_tx",
       "pending_relay_rx",
@@ -475,25 +477,45 @@ export class NetworkDO extends DurableObject<Env> {
       "pending_relay_node_id",
     ]);
     if (!ownerUserId || !networkId) return;
+    let remainingTx = tx;
+    let remainingRx = rx;
     try {
-      await recordTurnBytes(this.env.DB, {
-        owner_user_id: ownerUserId,
-        network_id: networkId,
-        node_id: nodeId,
-        tx_delta: tx,
-        rx_delta: rx,
-      });
+      while (remainingTx > 0 || remainingRx > 0) {
+        const chunkTx = Math.min(remainingTx, MAX_FLUSH_CHUNK_BYTES);
+        const chunkRx = Math.min(remainingRx, MAX_FLUSH_CHUNK_BYTES);
+        await recordTurnBytes(this.env.DB, {
+          owner_user_id: ownerUserId,
+          network_id: networkId,
+          node_id: nodeId,
+          tx_delta: chunkTx,
+          rx_delta: chunkRx,
+        });
+        remainingTx -= chunkTx;
+        remainingRx -= chunkRx;
+      }
     } catch {
-      // Restore pending counters so the next alarm/flush can retry without losing bytes.
-      const current = this.getMetaBatch(["pending_relay_tx", "pending_relay_rx", "pending_relay_at"]);
+      // Do not resurrect pending metadata if the network was concurrently purged.
+      const current = this.getMetaBatch([
+        "network_id",
+        "pending_relay_tx",
+        "pending_relay_rx",
+        "pending_relay_at",
+        "pending_relay_node_id",
+      ]);
+      if (!current.get("network_id")) return;
       const curTx = Math.max(0, Math.floor(Number(current.get("pending_relay_tx") ?? "0")));
       const curRx = Math.max(0, Math.floor(Number(current.get("pending_relay_rx") ?? "0")));
-      this.setMeta("pending_relay_tx", String(curTx + tx));
-      this.setMeta("pending_relay_rx", String(curRx + rx));
-      if (!current.get("pending_relay_at")) {
-        this.setMeta("pending_relay_at", meta.get("pending_relay_at") ?? String(Date.now()));
-      }
-      this.setMeta("pending_relay_node_id", nodeId);
+      this.setMeta("pending_relay_tx", String(curTx + remainingTx));
+      this.setMeta("pending_relay_rx", String(curRx + remainingRx));
+      const existingAt = Number(current.get("pending_relay_at") ?? "0");
+      const restoredPendingAt = existingAt > 0 ? Math.min(existingAt, originalPendingAt) : originalPendingAt;
+      this.setMeta("pending_relay_at", String(restoredPendingAt));
+      const currentNodeTag = current.get("pending_relay_node_id");
+      const restoredNodeTag = !currentNodeTag || currentNodeTag === nodeId ? nodeId : "__network__";
+      this.setMeta("pending_relay_node_id", restoredNodeTag);
+      await this.scheduleNextAlarm(
+        Math.max(Date.now() + 60_000, restoredPendingAt + RELAY_FLUSH_INTERVAL_MS),
+      );
     }
   }
 
@@ -561,7 +583,7 @@ export class NetworkDO extends DurableObject<Env> {
     this.eventsSincePrune += 1;
     if (this.eventsSincePrune >= EVENTS_PRUNE_EVERY_WRITES) {
       this.eventsSincePrune = 0;
-      void this.pruneConnectionEvents(Date.now() - MAX_CONNECTION_EVENTS_RETENTION_MS);
+      void this.pruneConnectionEvents(Date.now() - MAX_CONNECTION_EVENTS_RETENTION_MS).catch(() => {});
     }
   }
 
@@ -1639,6 +1661,13 @@ export class NetworkDO extends DurableObject<Env> {
       .exec<NodeRow>("SELECT * FROM nodes ORDER BY name ASC LIMIT ? OFFSET ?", limit, offset)
       .toArray()
       .map(rowToNode);
+  }
+
+  async listNodeIdsForUser(userId: string): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM nodes WHERE user_id = ?", userId)
+      .toArray()
+      .map((r) => r.id);
   }
 
   async getNodeByPublicKey(wgPublicKey: string): Promise<NodeRecord | null> {

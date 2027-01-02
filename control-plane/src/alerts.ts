@@ -142,6 +142,16 @@ export function validateAlertWebhookUrl(rawUrl: string, env?: Env): string {
   if (isBlockedIpv4(host)) {
     throw new Error("Webhook URL cannot target a private, loopback, link-local, or reserved IP address.");
   }
+  // Note: Workers fetch does not expose resolved IPs before connecting, so DNS-rebinding
+  // protection relies on hosted Workers egress controls; self-hosted deployments should
+  // enforce outbound egress policy at the network/runtime layer.
+  if (!host.includes(".")) {
+    throw new Error("Webhook URL must use a fully qualified domain name.");
+  }
+  const labels = host.split(".");
+  if (labels.some((lbl) => lbl.length === 0 || lbl.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(lbl))) {
+    throw new Error("Webhook URL hostname is invalid.");
+  }
 
   return parsed.toString();
 }

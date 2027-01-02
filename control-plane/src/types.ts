@@ -317,7 +317,7 @@ export interface TunnelRecord {
   target_scheme: TunnelScheme;
   access_mode: TunnelAccessMode;
   enabled: boolean;
-  created_by: string;
+  created_by: string | null;
   created_at: number;
   updated_at: number;
   url?: string | null;

@@ -42,6 +42,35 @@ async function refundTurnReservation(
   await db.batch(stmts);
 }
 
+async function safeRefundTurnReservation(
+  db: D1Database,
+  params: { owner_user_id: string; network_id: string; node_id: string; month_key: string; include_global?: boolean },
+): Promise<void> {
+  try {
+    await refundTurnReservation(
+      db,
+      params.owner_user_id,
+      params.month_key,
+      ESTIMATED_BYTES_PER_CRED,
+      params.include_global ?? true,
+    );
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "turn.refund_failed",
+        ts: new Date().toISOString(),
+        owner_user_id: params.owner_user_id,
+        network_id: params.network_id,
+        node_id: params.node_id,
+        month_key: params.month_key,
+        include_global: params.include_global ?? true,
+        error: err instanceof Error ? err.message : "unknown_error",
+      }),
+    );
+  }
+}
+
 export function currentMonthKey(now = new Date()): string {
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, "0");
@@ -97,14 +126,27 @@ export async function mintTurnCredentials(
   const monthKey = currentMonthKey();
   const { edition } = resolveEdition(env);
 
-  // 0.14: Basic per-device & per-user TURN credential mint rate limit when AUTH_LIMITER is bound.
-  const limiter = (env as unknown as { AUTH_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> } }).AUTH_LIMITER;
-  if (limiter && typeof limiter.limit === "function") {
+  // Prefer dedicated TURN_LIMITER (higher per-owner budget so multi-device TURN fallback isn't starved
+  // by the 20/min AUTH_LIMITER). When only AUTH_LIMITER is bound, throttle per-device only.
+  const rateEnv = env as unknown as {
+    TURN_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> };
+    AUTH_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> };
+  };
+  if (rateEnv.TURN_LIMITER && typeof rateEnv.TURN_LIMITER.limit === "function") {
     const [devLim, usrLim] = await Promise.all([
-      limiter.limit({ key: `turn:${params.node_id}` }),
-      limiter.limit({ key: `turn-user:${params.owner_user_id}` }),
+      rateEnv.TURN_LIMITER.limit({ key: `turn:${params.node_id}` }),
+      rateEnv.TURN_LIMITER.limit({ key: `turn-user:${params.owner_user_id}` }),
     ]);
     if (!devLim.success || !usrLim.success) {
+      return {
+        ok: false,
+        code: "rate_limited",
+        message: "Too many relay credential requests. Please wait a minute.",
+      };
+    }
+  } else if (rateEnv.AUTH_LIMITER && typeof rateEnv.AUTH_LIMITER.limit === "function") {
+    const devLim = await rateEnv.AUTH_LIMITER.limit({ key: `turn:${params.node_id}` });
+    if (!devLim.success) {
       return {
         ok: false,
         code: "rate_limited",
@@ -162,14 +204,23 @@ export async function mintTurnCredentials(
   if (edition === "hosted") {
     const reserveRes = await env.DB.prepare(
       `INSERT INTO turn_usage (user_id, month_key, credentials_issued, estimated_bytes, updated_at)
-       VALUES (?, ?, 1, ?, ?)
+       SELECT ?, ?, 1, ?, ?
+       WHERE ? <= ?
        ON CONFLICT(user_id, month_key) DO UPDATE SET
          credentials_issued = turn_usage.credentials_issued + 1,
          estimated_bytes = turn_usage.estimated_bytes + excluded.estimated_bytes,
          updated_at = excluded.updated_at
        WHERE turn_usage.estimated_bytes + excluded.estimated_bytes <= ?`,
     )
-      .bind(params.owner_user_id, monthKey, ESTIMATED_BYTES_PER_CRED, now, quotaBytes)
+      .bind(
+        params.owner_user_id,
+        monthKey,
+        ESTIMATED_BYTES_PER_CRED,
+        now,
+        ESTIMATED_BYTES_PER_CRED,
+        quotaBytes,
+        quotaBytes,
+      )
       .run();
     if (!reserveRes.meta.changes) {
       return {
@@ -202,7 +253,13 @@ export async function mintTurnCredentials(
       )
       .run();
     if (!globalReserveRes.meta.changes) {
-      await refundTurnReservation(env.DB, params.owner_user_id, monthKey, ESTIMATED_BYTES_PER_CRED, false).catch(() => {});
+      await safeRefundTurnReservation(env.DB, {
+        owner_user_id: params.owner_user_id,
+        network_id: params.network_id,
+        node_id: params.node_id,
+        month_key: monthKey,
+        include_global: false,
+      });
       return {
         ok: false,
         code: "quota_exceeded",
@@ -250,7 +307,12 @@ export async function mintTurnCredentials(
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      await refundTurnReservation(env.DB, params.owner_user_id, monthKey).catch(() => {});
+      await safeRefundTurnReservation(env.DB, {
+        owner_user_id: params.owner_user_id,
+        network_id: params.network_id,
+        node_id: params.node_id,
+        month_key: monthKey,
+      });
       return {
         ok: false,
         code: "turn_upstream_error",
@@ -260,7 +322,12 @@ export async function mintTurnCredentials(
     }
     body = (await response.json()) as typeof body;
   } catch (err) {
-    await refundTurnReservation(env.DB, params.owner_user_id, monthKey).catch(() => {});
+    await safeRefundTurnReservation(env.DB, {
+      owner_user_id: params.owner_user_id,
+      network_id: params.network_id,
+      node_id: params.node_id,
+      month_key: monthKey,
+    });
     console.error(
       JSON.stringify({
         level: "error",
@@ -290,7 +357,12 @@ export async function mintTurnCredentials(
       : [];
 
   if (!serverObj?.username || !serverObj?.credential || urls.length === 0) {
-    await refundTurnReservation(env.DB, params.owner_user_id, monthKey).catch(() => {});
+    await safeRefundTurnReservation(env.DB, {
+      owner_user_id: params.owner_user_id,
+      network_id: params.network_id,
+      node_id: params.node_id,
+      month_key: monthKey,
+    });
     return {
       ok: false,
       code: "turn_upstream_error",

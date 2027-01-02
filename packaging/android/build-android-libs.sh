@@ -31,7 +31,7 @@ fi
 
 if ! command -v cargo-ndk >/dev/null 2>&1; then
   echo "Installing cargo-ndk..."
-  cargo install cargo-ndk
+  cargo install cargo-ndk --version 4.1.2 --locked
 fi
 
 echo "1) Installing Android Rust targets..."

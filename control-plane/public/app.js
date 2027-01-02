@@ -14,6 +14,7 @@ const state = {
   activeTab: "devices",
   draftRules: [],
   nodes: [],
+  nodesNetworkId: "",
   extraTags: new Set(),
   selectedNodeIds: new Set(),
   deviceFilter: "all",
@@ -212,6 +213,10 @@ function initHostedWorkrrAgent() {
     script.src = "https://agents.workrr.ai/embed.js";
     script.dataset.site = "wirebeam";
     script.async = true;
+    script.onerror = () => {
+      // Keep the direct anchor href usable if embed.js fails to load.
+      script.remove();
+    };
     document.head.appendChild(script);
   }
 }
@@ -370,7 +375,14 @@ async function bootstrap() {
       state.pendingProTab = view;
     }
     const initialTab =
-      view === "rules" || view === "egress" || view === "dns" || view === "keys" || view === "team" || view === "docs"
+      view === "rules" ||
+      view === "egress" ||
+      view === "tunnels" ||
+      view === "dns" ||
+      view === "keys" ||
+      view === "team" ||
+      view === "settings" ||
+      view === "docs"
         ? view
         : "devices";
     switchTab(initialTab);
@@ -538,6 +550,14 @@ function openMoveNodeModal(nodeId, nodeName) {
   modal.showModal();
 }
 
+function resetNetworkScopedState() {
+  state.nodes = [];
+  state.nodesNetworkId = "";
+  state.extraTags.clear();
+  state.selectedNodeIds.clear();
+  refreshAllTagPickers();
+}
+
 function selectNetwork(networkId) {
   const modal = $("#switch-network-modal");
   const target = state.networks.find((n) => n.id === networkId);
@@ -548,6 +568,7 @@ function selectNetwork(networkId) {
   }
   state.activeNetworkId = networkId;
   localStorage.setItem("wb_network_id", state.activeNetworkId);
+  resetNetworkScopedState();
   renderNetworkSelect();
   connectNetworkStream(state.activeNetworkId);
   for (const fn of __wbProHooks.onNetworkChange) {
@@ -608,13 +629,24 @@ function switchTab(tab) {
     loadDevices();
     refreshFinishSetupChecklist();
   }
-  if (tab === "rules") loadRules();
+  if (tab === "rules") {
+    loadRules();
+    ensureNetworkNodesLoaded();
+  }
   if (tab === "egress") loadEgress();
   if (tab === "tunnels") loadTunnels();
   if (tab === "dns") loadDns();
-  if (tab === "keys") loadKeys();
+  if (tab === "keys") {
+    loadKeys();
+    ensureNetworkNodesLoaded();
+  }
   if (tab === "team") loadTeam();
-  if (tab === "settings") loadSettings();
+  if (tab === "settings") {
+    if ($$(".settings-tab-btn[data-settings-tab].active").length !== 1) {
+      switchSettingsSubTab("alerts");
+    }
+    loadSettings();
+  }
   if (tab === "docs") {
     renderDocsHub($("#docs-hub-root"), {
       isInApp: true,
@@ -677,6 +709,7 @@ function renderDevices(nodes) {
   const net = activeNetwork();
   if (!net) return;
   state.nodes = nodes;
+  state.nodesNetworkId = net.id;
 
   const onlineCount = nodes.filter((n) => n.online).length;
   const exitCount = nodes.filter((n) => n.is_exit_node).length;
@@ -811,7 +844,7 @@ function renderDevices(nodes) {
           <span class="badge ${n.online ? "ok" : ""}">${n.online ? "Online" : "Offline"}</span>
           <div class="caption" style="margin-top:3px;" ${!n.online && n.last_seen ? `title="${esc(fmtDateTime(n.last_seen))} (${esc(fmtUtcIso(n.last_seen))})"` : ""}>${esc(n.online ? "Active now" : fmtRelative(n.last_seen))}</div>
         </td>
-        <td>${n.tags.map((t) => `<span class="badge">${esc(t)}</span>`).join(" ") || '<span class="caption">—</span>'}</td>
+        <td>${(n.tags || []).map((t) => `<span class="badge">${esc(t)}</span>`).join(" ") || '<span class="caption">—</span>'}</td>
         <td><button class="btn sm" data-approve="${esc(n.id)}" data-val="${!n.approved}" data-tip="${esc(n.approved ? "Click to revoke approval and pause this device's mesh access." : "Approve this device so it can exchange encrypted mesh traffic.")}">${n.approved ? "Approved" : "Approve"}</button></td>
         <td><button class="btn sm" data-exit="${esc(n.id)}" data-val="${!n.is_exit_node}" data-tip="${esc(n.is_exit_node ? "Stop allowing other peers to route internet traffic through this device." : "Allow peers to route all internet traffic through this device via `wirebeam exit-node`.")}">${n.is_exit_node ? "On" : "Off"}</button></td>
         <td class="device-actions-cell">
@@ -836,12 +869,30 @@ function renderDevices(nodes) {
 async function loadDevices() {
   const net = activeNetwork();
   if (!net) return;
+  const netId = net.id;
   try {
-    const data = await api(`/v1/networks/${net.id}/nodes`);
+    const data = await api(`/v1/networks/${netId}/nodes`);
+    if (state.activeNetworkId !== netId) return;
     renderDevices(data.nodes || []);
     refreshAllTagPickers();
   } catch (err) {
     showToast(err.message);
+  }
+}
+
+async function ensureNetworkNodesLoaded() {
+  const net = activeNetwork();
+  if (!net) return;
+  const netId = net.id;
+  if (state.nodesNetworkId === netId) return;
+  try {
+    const data = await api(`/v1/networks/${encodeURIComponent(netId)}/nodes`);
+    if (state.activeNetworkId !== netId) return;
+    state.nodes = data.nodes || [];
+    state.nodesNetworkId = netId;
+    refreshAllTagPickers();
+  } catch {
+    // Non-fatal: pickers still show tags loaded from rules/keys or entered inline.
   }
 }
 
@@ -872,8 +923,10 @@ function renderBreakdown(elId, rows, total) {
 async function loadRules() {
   const net = activeNetwork();
   if (!net) return;
+  const netId = net.id;
   try {
-    const data = await api(`/v1/networks/${net.id}/rules`);
+    const data = await api(`/v1/networks/${netId}/rules`);
+    if (state.activeNetworkId !== netId) return;
     const policySel = $("#default-policy-select");
     if (policySel) {
       policySel.value = data.default_action === "deny" ? "deny" : "allow";
@@ -970,7 +1023,9 @@ async function loadDns() {
 async function loadKeys() {
   const net = activeNetwork();
   if (!net) return;
-  const data = await api(`/v1/networks/${net.id}/auth-keys`);
+  const netId = net.id;
+  const data = await api(`/v1/networks/${netId}/auth-keys`);
+  if (state.activeNetworkId !== netId) return;
   const keyTags = [];
   for (const k of data.auth_keys || []) {
     if (Array.isArray(k.tags)) keyTags.push(...k.tags);
@@ -1132,6 +1187,7 @@ $("#logout-btn").addEventListener("click", async () => {
   disconnectNetworkStream();
   state.authenticated = false;
   state.user = null;
+  resetNetworkScopedState();
   try { localStorage.removeItem("wb_token"); } catch {}
   location.href = "/";
 });
@@ -1176,7 +1232,11 @@ $("#open-rule-modal-btn")?.addEventListener("click", () => {
 $("#open-egress-deploy-btn")?.addEventListener("click", () => {
   const panel = $("#egress-deploy-panel");
   if (!panel) return;
+  const wasHidden = panel.classList.contains("hidden");
   refreshAllTagPickers();
+  if (wasHidden) {
+    $("#egress-node-tag")?._wbTagPicker?.setValue("");
+  }
   panel.classList.remove("hidden");
   $("#egress-node-label")?.focus();
 });
@@ -1336,7 +1396,10 @@ $("#devices-bulk-bar")?.addEventListener("click", async (e) => {
       subtitle: "Select existing tags or add new tags to append to the selected devices.",
       initialTags: [],
       onSave: async (tags) => {
-        if (!tags.length) return;
+        if (!tags.length) {
+          showToast("Select or add at least one tag");
+          return;
+        }
         const res = await api(`/v1/networks/${encodeURIComponent(net.id)}/nodes/bulk`, {
           method: "POST",
           body: JSON.stringify({ node_ids, action: "tag_add", tags }),
@@ -1450,6 +1513,7 @@ $("#new-network-form").addEventListener("submit", async (e) => {
     state.networks.unshift(res.network);
     state.activeNetworkId = res.network.id;
     localStorage.setItem("wb_network_id", res.network.id);
+    resetNetworkScopedState();
     renderNetworkSelect();
     connectNetworkStream(state.activeNetworkId);
     $("#network-modal").close();
@@ -1542,8 +1606,11 @@ $("#devices-tbody").addEventListener("click", async (e) => {
       loadDevices();
       showToast(`Renamed to ${cleaned}`);
     } else if (editTags) {
-      const current = (editTags.dataset.currentTags || "").split(",").map((s) => s.trim()).filter(Boolean);
       const nodeId = editTags.dataset.editTags;
+      const node = state.nodes.find((n) => n.id === nodeId);
+      const current = Array.isArray(node?.tags)
+        ? node.tags
+        : (editTags.dataset.currentTags || "").split(",").map((s) => s.trim()).filter(Boolean);
       openDeviceTagsModal({
         title: "Edit device tags",
         subtitle: "Toggle tags for this device or add a new tag.",
@@ -1583,6 +1650,18 @@ $("#visual-rule-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const net = activeNetwork();
   if (!net) return;
+  const srcPicker = $("#vr-src")?._wbTagPicker;
+  const dstPicker = $("#vr-dst")?._wbTagPicker;
+  if (srcPicker && !srcPicker.commitPending()) {
+    showToast("Enter a tag name for From tag or choose an existing option.");
+    srcPicker.focusNew?.();
+    return;
+  }
+  if (dstPicker && !dstPicker.commitPending()) {
+    showToast("Enter a tag name for To tag or choose an existing option.");
+    dstPicker.focusNew?.();
+    return;
+  }
   const src_tag = $("#vr-src").value.trim() || "*";
   const dst_tag = $("#vr-dst").value.trim() || "*";
   const protocol = $("#vr-proto").value;
@@ -1702,7 +1781,9 @@ $("#create-key-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const net = activeNetwork();
   if (!net) return;
-  const tags = $("#key-tags").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const tagsPicker = $("#key-tags")?._wbTagPicker;
+  tagsPicker?.commitPending?.();
+  const tags = tagsPicker?.getValues?.() ?? $("#key-tags").value.split(",").map((s) => s.trim()).filter(Boolean);
   const expiryVal = $("#key-expiry")?.value || "";
   const maxUsesVal = $("#key-max-uses")?.value || "";
   const payload = {
@@ -1738,8 +1819,26 @@ $("#create-key-form").addEventListener("submit", async (e) => {
       </div>
     `;
     box.classList.remove("hidden");
-    $("#copy-join-cmd-btn")?.addEventListener("click", () => navigator.clipboard?.writeText(joinCmd).then(() => showToast("Join command copied")));
-    $("#copy-install-cmd-btn")?.addEventListener("click", () => navigator.clipboard?.writeText(installCmd).then(() => showToast("Install command copied")));
+    $("#copy-join-cmd-btn")?.addEventListener("click", () => {
+      if (!navigator.clipboard?.writeText) {
+        showToast("Could not copy to clipboard");
+        return;
+      }
+      navigator.clipboard.writeText(joinCmd).then(
+        () => showToast("Join command copied"),
+        () => showToast("Could not copy to clipboard"),
+      );
+    });
+    $("#copy-install-cmd-btn")?.addEventListener("click", () => {
+      if (!navigator.clipboard?.writeText) {
+        showToast("Could not copy to clipboard");
+        return;
+      }
+      navigator.clipboard.writeText(installCmd).then(
+        () => showToast("Install command copied"),
+        () => showToast("Could not copy to clipboard"),
+      );
+    });
     $("#key-tags")?._wbTagPicker?.setValues([]);
     loadKeys();
   } catch (err) {
@@ -1919,11 +2018,16 @@ function initTooltips() {
 async function loadEgress() {
   const net = activeNetwork();
   if (!net) return;
+  const netId = net.id;
   const [nodesData, routesData] = await Promise.all([
-    api(`/v1/networks/${net.id}/nodes`),
-    api(`/v1/networks/${net.id}/egress-routes`),
+    api(`/v1/networks/${netId}/nodes`),
+    api(`/v1/networks/${netId}/egress-routes`),
   ]);
+  if (state.activeNetworkId !== netId) return;
   const nodes = nodesData.nodes || [];
+  state.nodes = nodes;
+  state.nodesNetworkId = netId;
+  refreshAllTagPickers();
   const exitNodes = nodes.filter((n) => n.is_exit_node);
   const routes = routesData.egress_routes || [];
 
@@ -2008,6 +2112,12 @@ $("#egress-route-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const net = activeNetwork();
   if (!net) return;
+  const srcTagPicker = $("#egress-route-src-tag")?._wbTagPicker;
+  if (srcTagPicker && !srcTagPicker.commitPending()) {
+    showToast("Enter a tag name for Source tag or choose an existing option.");
+    srcTagPicker.focusNew?.();
+    return;
+  }
   const cidr = $("#egress-route-cidr").value.trim();
   const exit_node_id = $("#egress-route-exit").value;
   const src_tag = $("#egress-route-src-tag").value.trim() || "*";
@@ -2262,6 +2372,12 @@ $("#egress-deploy-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const net = activeNetwork();
   if (!net) return;
+  const tagPicker = $("#egress-node-tag")?._wbTagPicker;
+  if (tagPicker && !tagPicker.commitPending()) {
+    showToast("Enter a tag name or choose No tag (optional).");
+    tagPicker.focusNew?.();
+    return;
+  }
   const label = $("#egress-node-label").value.trim();
   const tag = $("#egress-node-tag").value.trim();
   try {
@@ -2834,10 +2950,13 @@ async function ensureWizJoinToken() {
 async function pollWizDeviceStatus() {
   const net = activeNetwork();
   if (!net) return;
+  const netId = net.id;
   try {
-    const data = await api(`/v1/networks/${net.id}/nodes`);
+    const data = await api(`/v1/networks/${netId}/nodes`);
+    if (state.activeNetworkId !== netId) return;
     const nodes = data.nodes || [];
     state.nodes = nodes;
+    state.nodesNetworkId = netId;
     const dot = $("#wiz-device-dot");
     const title = $("#wiz-device-title");
     const sub = $("#wiz-device-sub");
@@ -2994,6 +3113,7 @@ $("#wiz-next-btn")?.addEventListener("click", async () => {
             state.networks.push(created.network);
             state.activeNetworkId = created.network.id;
             localStorage.setItem("wb_network_id", state.activeNetworkId);
+            resetNetworkScopedState();
             renderNetworkSelect();
             connectNetworkStream(state.activeNetworkId);
             wizardState.joinToken = "";
@@ -3129,26 +3249,49 @@ $("#setup-checklist-grid")?.addEventListener("click", (e) => {
 
 // Unified Tag Registry & Pickers (select existing network tags or add new inline).
 const __wbTagPickers = [];
+let __wbTagPickerSeq = 0;
 let __wbDeviceTagsCallback = null;
+
+function cleanStoredTag(raw) {
+  return String(raw ?? "").trim().slice(0, 32);
+}
 
 function normalizeTagValue(raw) {
   return String(raw || "")
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, "")
+    .replace(/[^a-z0-9_.:-]/g, "")
     .slice(0, 32);
+}
+
+function getTagFieldLabel(input, fallback = "Tag") {
+  const label = input.closest("label");
+  if (!label) return fallback;
+  const labelWithTip = label.querySelector(".label-with-tip");
+  if (labelWithTip) {
+    const clone = labelWithTip.cloneNode(true);
+    clone.querySelectorAll(".tip-btn").forEach((el) => el.remove());
+    const txt = clone.textContent.replace(/\s+/g, " ").trim();
+    if (txt) return txt;
+  }
+  const span = label.querySelector("span");
+  if (span) {
+    const txt = span.textContent.replace(/\s+/g, " ").trim();
+    if (txt) return txt;
+  }
+  return fallback;
 }
 
 function getNetworkTags() {
   const set = new Set();
   for (const n of state.nodes || []) {
     for (const t of n.tags || []) {
-      const clean = normalizeTagValue(t);
+      const clean = cleanStoredTag(t);
       if (clean && clean !== "*") set.add(clean);
     }
   }
   for (const t of state.extraTags || []) {
-    const clean = normalizeTagValue(t);
+    const clean = cleanStoredTag(t);
     if (clean && clean !== "*") set.add(clean);
   }
   return [...set].sort();
@@ -3163,7 +3306,7 @@ function refreshAllTagPickers() {
 function registerExtraTags(tags) {
   let changed = false;
   for (const raw of tags || []) {
-    const clean = normalizeTagValue(raw);
+    const clean = cleanStoredTag(raw);
     if (clean && clean !== "*" && !state.extraTags.has(clean)) {
       state.extraTags.add(clean);
       changed = true;
@@ -3183,25 +3326,34 @@ function enhanceSingleTagInput(target, opts = {}) {
   const allowEmpty = Boolean(opts.allowEmpty);
   const emptyLabel = opts.emptyLabel || "None (optional)";
   const defaultVal = opts.defaultValue !== undefined ? opts.defaultValue : (allowWildcard ? "*" : "");
+  const fieldLabel = getTagFieldLabel(input, "Tag");
+  const baseId = input.id || `wb-tag-${++__wbTagPickerSeq}`;
 
   input.classList.add("hidden");
   const wrap = document.createElement("div");
   wrap.className = "wb-tag-single";
   const select = document.createElement("select");
+  select.id = `${baseId}-select`;
   select.className = "wb-tag-select";
+  select.setAttribute("aria-label", fieldLabel);
   const newInput = document.createElement("input");
+  newInput.id = `${baseId}-new`;
   newInput.type = "text";
   newInput.className = "wb-tag-new-input hidden";
   newInput.placeholder = "New tag name (e.g. prod)";
   newInput.maxLength = 32;
+  newInput.setAttribute("aria-label", `New ${fieldLabel.toLowerCase()}`);
   wrap.append(select, newInput);
   input.insertAdjacentElement("afterend", wrap);
+  const parentLabel = input.closest("label");
+  if (parentLabel && !parentLabel.htmlFor) parentLabel.htmlFor = select.id;
 
-  function renderOptions(currentVal) {
+  function renderOptions(currentVal, renderOpts = {}) {
+    const preserveNew = Boolean(renderOpts.preserveNew && select.value === "__new__");
     const tags = getNetworkTags();
     const val = String(currentVal ?? input.value ?? defaultVal).trim();
     const isCustom = Boolean(val && val !== "*" && !tags.includes(val));
-    if (isCustom) {
+    if (isCustom && !preserveNew) {
       tags.push(val);
       tags.sort();
     }
@@ -3211,12 +3363,20 @@ function enhanceSingleTagInput(target, opts = {}) {
     for (const t of tags) parts.push(`<option value="${esc(t)}">${esc(t)}</option>`);
     parts.push(`<option value="__new__">+ Add new tag…</option>`);
     select.innerHTML = parts.join("");
+    if (preserveNew) {
+      select.value = "__new__";
+      newInput.classList.remove("hidden");
+      return;
+    }
     if (val === "*" && allowWildcard) {
       select.value = "*";
+      input.value = "*";
     } else if (!val && allowEmpty) {
       select.value = "";
+      input.value = "";
     } else if (val && tags.includes(val)) {
       select.value = val;
+      input.value = val;
     } else if (allowWildcard) {
       select.value = "*";
       input.value = "*";
@@ -3225,11 +3385,23 @@ function enhanceSingleTagInput(target, opts = {}) {
       input.value = "";
     } else {
       select.value = tags[0] || "__new__";
+      input.value = tags[0] || "";
       newInput.classList.toggle("hidden", select.value !== "__new__");
     }
     if (select.value !== "__new__") {
       newInput.classList.add("hidden");
     }
+  }
+
+  function commitPending() {
+    if (select.value !== "__new__") return true;
+    const clean = normalizeTagValue(newInput.value);
+    if (!clean || clean === "*") return false;
+    registerExtraTags([clean]);
+    input.value = clean;
+    newInput.value = "";
+    renderOptions(clean);
+    return true;
   }
 
   select.addEventListener("change", () => {
@@ -3240,6 +3412,7 @@ function enhanceSingleTagInput(target, opts = {}) {
       input.value = "";
     } else {
       newInput.classList.add("hidden");
+      newInput.value = "";
       input.value = select.value;
     }
   });
@@ -3249,37 +3422,33 @@ function enhanceSingleTagInput(target, opts = {}) {
     input.value = clean;
   });
 
-  newInput.addEventListener("blur", () => {
-    const clean = normalizeTagValue(newInput.value);
-    if (clean) {
-      registerExtraTags([clean]);
-      input.value = clean;
-      renderOptions(clean);
-    }
-  });
-
   newInput.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       const clean = normalizeTagValue(newInput.value);
-      if (clean) {
+      if (clean && clean !== "*") {
         ev.preventDefault();
         registerExtraTags([clean]);
         input.value = clean;
+        newInput.value = "";
         renderOptions(clean);
+        select.focus();
       }
     }
   });
 
   const picker = {
     el: wrap,
-    refresh: () => renderOptions(input.value),
+    refresh: () => renderOptions(input.value, { preserveNew: true }),
+    commitPending,
     setValue: (v) => {
-      const val = String(v ?? "").trim();
+      const val = cleanStoredTag(v);
       input.value = val;
+      newInput.value = "";
       if (val && val !== "*") registerExtraTags([val]);
       renderOptions(val);
     },
     focus: () => select.focus(),
+    focusNew: () => newInput.focus(),
   };
   input._wbTagPicker = picker;
   __wbTagPickers.push(picker);
@@ -3297,22 +3466,28 @@ function enhanceMultiTagInput(target, opts = {}) {
   const selected = new Set(
     String(input.value || "")
       .split(",")
-      .map(normalizeTagValue)
+      .map(cleanStoredTag)
       .filter((t) => t && t !== "*"),
   );
   if (selected.size) registerExtraTags([...selected]);
+  const fieldLabel = getTagFieldLabel(input, "Tags");
+  const baseId = input.id || `wb-tags-${++__wbTagPickerSeq}`;
 
   input.classList.add("hidden");
   const wrap = document.createElement("div");
   wrap.className = "wb-tag-multi";
   const pillsEl = document.createElement("div");
   pillsEl.className = "wb-tag-pills";
+  pillsEl.setAttribute("role", "group");
+  pillsEl.setAttribute("aria-label", fieldLabel);
   const addRow = document.createElement("div");
   addRow.className = "wb-tag-add-row";
   const newInput = document.createElement("input");
+  newInput.id = `${baseId}-new`;
   newInput.type = "text";
   newInput.placeholder = opts.placeholder || "Add new tag…";
   newInput.maxLength = 32;
+  newInput.setAttribute("aria-label", `Add ${fieldLabel.toLowerCase()}`);
   const addBtn = document.createElement("button");
   addBtn.type = "button";
   addBtn.className = "btn sm";
@@ -3320,6 +3495,8 @@ function enhanceMultiTagInput(target, opts = {}) {
   addRow.append(newInput, addBtn);
   wrap.append(pillsEl, addRow);
   input.insertAdjacentElement("afterend", wrap);
+  const parentLabel = input.closest("label");
+  if (parentLabel && !parentLabel.htmlFor) parentLabel.htmlFor = newInput.id;
 
   function syncBacking() {
     input.value = [...selected].join(", ");
@@ -3342,12 +3519,19 @@ function enhanceMultiTagInput(target, opts = {}) {
 
   function addNewTag() {
     const clean = normalizeTagValue(newInput.value);
-    if (!clean || clean === "*") return;
+    if (!clean || clean === "*") return false;
     selected.add(clean);
     newInput.value = "";
     syncBacking();
     registerExtraTags([clean]);
     renderPills();
+    return true;
+  }
+
+  function commitPending() {
+    const added = addNewTag();
+    if (!added && newInput.value) newInput.value = "";
+    return added;
   }
 
   pillsEl.addEventListener("click", (ev) => {
@@ -3371,10 +3555,15 @@ function enhanceMultiTagInput(target, opts = {}) {
   const picker = {
     el: wrap,
     refresh: renderPills,
+    commitPending,
+    clearDraft: () => {
+      newInput.value = "";
+    },
     setValues: (vals) => {
       selected.clear();
+      newInput.value = "";
       for (const v of vals || []) {
-        const clean = normalizeTagValue(v);
+        const clean = cleanStoredTag(v);
         if (clean && clean !== "*") selected.add(clean);
       }
       if (selected.size) registerExtraTags([...selected]);
@@ -3403,11 +3592,20 @@ function openDeviceTagsModal({ title, subtitle, initialTags, onSave }) {
   picker?.focus?.();
 }
 
+$("#device-tags-modal")?.addEventListener("close", () => {
+  if (!$("#device-tags-modal")?.open) {
+    __wbDeviceTagsCallback = null;
+    $("#device-tags-input")?._wbTagPicker?.clearDraft?.();
+  }
+});
+
 $("#device-tags-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const cb = __wbDeviceTagsCallback;
-  const tags = ($("#device-tags-input")?._wbTagPicker?.getValues?.() ??
-    String($("#device-tags-input")?.value || "").split(",").map(normalizeTagValue).filter(Boolean));
+  const picker = $("#device-tags-input")?._wbTagPicker;
+  picker?.commitPending?.();
+  const tags = picker?.getValues?.() ??
+    String($("#device-tags-input")?.value || "").split(",").map(normalizeTagValue).filter(Boolean);
   $("#device-tags-modal")?.close();
   __wbDeviceTagsCallback = null;
   if (!cb) return;

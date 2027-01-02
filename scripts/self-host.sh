@@ -218,8 +218,22 @@ put_optional_secret() {
 }
 
 ensure_jwt_secret() {
-  if "$WRANGLER" secret list -c "$WORK_CONFIG" 2>/dev/null | grep -q '"JWT_SECRET"'; then
-    return 0
+  local list_out
+  local list_rc=0
+  list_out="$("$WRANGLER" secret list -c "$WORK_CONFIG" 2>&1)" || list_rc=$?
+  if [ "$list_rc" -eq 0 ]; then
+    if printf '%s\n' "$list_out" | grep -q '"JWT_SECRET"'; then
+      return 0
+    fi
+  else
+    # Only treat "worker does not exist yet" as a fresh deploy; abort on transient/auth/API errors
+    # so we never accidentally overwrite JWT_SECRET on an active deployment.
+    if printf '%s\n' "$list_out" | grep -Eiq '(10007|does not exist|not found|no worker)'; then
+      return 2
+    fi
+    echo "Error: failed to query existing Worker secrets; refusing to rotate JWT_SECRET blindly:" >&2
+    printf '%s\n' "$list_out" >&2
+    return 1
   fi
   local secret
   secret="$(openssl rand -hex 32 2>/dev/null || node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
@@ -227,16 +241,21 @@ ensure_jwt_secret() {
     echo "Generated and set JWT_SECRET prior to deploy."
     return 0
   fi
+  echo "Error: failed to upload JWT_SECRET." >&2
   return 1
 }
 
 # Attempt to configure JWT_SECRET before deploying so the Worker never runs without a signing key.
 # For brand-new Workers that do not exist yet, Wrangler may require the initial deploy before secret upload.
 JWT_SET=0
-if ensure_jwt_secret; then
+jwt_rc=0
+ensure_jwt_secret || jwt_rc=$?
+if [ "$jwt_rc" -eq 0 ]; then
   JWT_SET=1
-else
+elif [ "$jwt_rc" -eq 2 ]; then
   echo "Note: Worker '$WORKER_NAME' does not appear to exist yet; JWT_SECRET will be set immediately after initial deploy."
+else
+  exit 1
 fi
 
 echo "Deploying Wirebeam Worker '$WORKER_NAME'..."

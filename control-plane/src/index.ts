@@ -12,6 +12,7 @@ import {
   CsrfOriginError,
   USERNAME_REGEX,
   authenticateRequest,
+  consumeAuthKeyById,
   consumeMagicLink,
   consumeMagicLinkByCode,
   createAuthKey,
@@ -19,13 +20,14 @@ import {
   ensureUserWithFreeSubscription,
   formatUserLabel,
   isUserSuspended,
+  lookupAuthKey,
   mintDeviceJwt,
   mintStreamTicket,
   mintUserJwt,
   normalizeUsername,
   readJwtSecret,
   readJwtSecrets,
-  verifyAndConsumeAuthKey,
+  refundAuthKeyById,
   verifyCookieCsrf,
   verifyTurnstileIfConfigured,
 } from "./auth";
@@ -82,16 +84,53 @@ function getCloudProBinding(env: Env): Fetcher | undefined {
   return (env as unknown as { CLOUD_PRO?: Fetcher }).CLOUD_PRO;
 }
 
-async function forwardToCloudPro(c: Context<AppEnv>): Promise<Response> {
-  // 0.4: Block any /pro/internal/* (or normalized /internal/) path from public forwarding.
-  let pathname = c.req.path;
+function normalizeProPathForGuard(rawUrl: string): string | null {
+  let decoded: string;
   try {
-    pathname = decodeURIComponent(new URL(c.req.url).pathname).replace(/\/+/g, "/");
+    decoded = new URL(rawUrl).pathname;
   } catch {
-    return c.json({ error: "Not found." }, 404);
+    return null;
   }
-  const lowerPath = pathname.toLowerCase();
-  if (lowerPath.includes("/internal/") || lowerPath.endsWith("/internal")) {
+  for (let i = 0; i < 5; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return null;
+    }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  // Reject paths that still contain decodable percent sequences after 5 passes.
+  if (/%[0-9a-f]{2}/i.test(decoded)) {
+    try {
+      if (decodeURIComponent(decoded) !== decoded) return null;
+    } catch {
+      return null;
+    }
+  }
+  if (decoded.includes("\0")) return null;
+  const rawSegments = decoded.replace(/\\/g, "/").replace(/\/+/g, "/").split("/");
+  const resolved: string[] = [];
+  for (const seg of rawSegments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg.split(";")[0]!.toLowerCase());
+  }
+  return "/" + resolved.join("/");
+}
+
+async function forwardToCloudPro(c: Context<AppEnv>): Promise<Response> {
+  // Block any /pro/internal/* (or normalized /internal/) path from public forwarding.
+  const normalizedPath = normalizeProPathForGuard(c.req.url);
+  if (
+    normalizedPath === null ||
+    normalizedPath.includes("/internal/") ||
+    normalizedPath.endsWith("/internal")
+  ) {
     return c.json({ error: "Not found." }, 404);
   }
   const pro = getCloudProBinding(c.env);
@@ -294,7 +333,9 @@ app.use("*", async (c, next) => {
     : "frame-src https://challenges.cloudflare.com";
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
-  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!c.res.headers.has("Referrer-Policy")) {
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
   c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   const connectSrc = c.req.path === "/oauth/authorize"
@@ -456,7 +497,7 @@ type TunnelDbRow = {
   target_scheme: TunnelScheme;
   access_mode: TunnelAccessMode;
   enabled: number;
-  created_by: string;
+  created_by: string | null;
   created_at: number;
   updated_at: number;
   custom_hostname?: string | null;
@@ -542,11 +583,47 @@ function indexToMeshCidr(index: number): string | null {
   return `100.${o2}.${o3}.0/24`;
 }
 
+function safeParseTagsJson(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+async function listAllNodes(stub: DurableObjectStub<import("./network-do").NetworkDO>): Promise<NodeRecord[]> {
+  const PAGE_SIZE = 5000;
+  const MAX_PAGES = 100;
+  const all: NodeRecord[] = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const batch = await stub.listNodes({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
+    all.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+  return all;
+}
+
 async function allocateUniqueMeshCidr(db: D1Database, networkId: string): Promise<string> {
   const now = Date.now();
   await db
     .prepare("INSERT OR IGNORE INTO cidr_counter (id, next_index) VALUES (1, 0)")
     .run();
+  // Load existing non-/24 supernets so auto-allocated /24s never overlap legacy /16../23 networks.
+  const supernetRows = await db
+    .prepare(
+      `SELECT cidr_prefix FROM networks WHERE cidr_prefix NOT LIKE '%/24'
+       UNION
+       SELECT cidr_prefix FROM cidr_allocations WHERE cidr_prefix NOT LIKE '%/24'`,
+    )
+    .all<{ cidr_prefix: string }>();
+  const supernets = (supernetRows.results ?? []).map((r, i) => ({
+    id: `supernet_${i}`,
+    name: r.cidr_prefix,
+    cidr_prefix: r.cidr_prefix,
+  }));
+
   for (let attempt = 0; attempt < 64; attempt++) {
     const row = await db
       .prepare(
@@ -554,9 +631,27 @@ async function allocateUniqueMeshCidr(db: D1Database, networkId: string): Promis
       )
       .first<{ idx: number }>();
     if (!row || typeof row.idx !== "number") break;
-    const candidate = indexToMeshCidr(row.idx);
+    let idx = row.idx;
+    let candidate = indexToMeshCidr(idx);
     if (!candidate) {
       throw new Error("Mesh CIDR allocation pool exhausted.");
+    }
+    if (supernets.length > 0 && findOverlappingNetworkCidr(supernets, candidate)) {
+      let skipped = false;
+      while (candidate && findOverlappingNetworkCidr(supernets, candidate)) {
+        idx += 1;
+        candidate = indexToMeshCidr(idx);
+        skipped = true;
+      }
+      if (!candidate) {
+        throw new Error("Mesh CIDR allocation pool exhausted.");
+      }
+      if (skipped) {
+        await db
+          .prepare("UPDATE cidr_counter SET next_index = MAX(next_index, ?) WHERE id = 1")
+          .bind(idx + 1)
+          .run();
+      }
     }
     const inserted = await db
       .prepare(
@@ -845,13 +940,23 @@ app.post("/v1/auth/magic-link", async (c) => {
     return c.json({ error: "Invalid email address." }, 400);
   }
   // SC-10: Per-email rate-limit check when AUTH_LIMITER binding is present.
+  const normalizedEmail = parsed.data.email.trim().toLowerCase();
   const limiter = (c.env as unknown as { AUTH_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> } }).AUTH_LIMITER;
   if (limiter && typeof limiter.limit === "function") {
-    const emailHash = await sha256Hex(parsed.data.email.trim().toLowerCase());
+    const emailHash = await sha256Hex(normalizedEmail);
     const emailLimit = await limiter.limit({ key: `email:${emailHash}` });
     if (!emailLimit.success) {
       return rateLimit429(c, "Too many sign-in link requests for this email. Please wait a minute.");
     }
+  }
+  // D1-backed per-email issuance cooldown so self-hosted deployments without AUTH_LIMITER stay protected.
+  const recentMagicLinks = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM magic_links WHERE email = ? AND created_at > ?",
+  )
+    .bind(normalizedEmail, Date.now() - 60_000)
+    .first<{ cnt: number }>();
+  if ((recentMagicLinks?.cnt ?? 0) >= 3) {
+    return rateLimit429(c, "Too many sign-in link requests for this email. Please wait a minute.");
   }
   const ip = c.req.header("cf-connecting-ip") ?? null;
   const humanOk = await verifyTurnstileIfConfigured(c.env, parsed.data.turnstile_token, ip);
@@ -1013,7 +1118,7 @@ app.get("/auth/callback", (c) => {
 
 app.post("/auth/callback", async (c) => {
   setNoStore(c);
-  verifyCookieCsrf(c.req.raw, c.env);
+  verifyCookieCsrf(c.req.raw, c.env, { requireOriginOrSameOriginFetchSite: true });
   const form = await c.req.parseBody().catch(() => null);
   const rawToken = typeof form?.token === "string" ? form.token : "";
   if (!rawToken) return c.text("Missing token", 400);
@@ -1087,6 +1192,7 @@ function isValidTimeZone(tz: string): boolean {
 }
 
 app.get("/v1/me", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
   if (await isUserSuspended(c.env.DB, claims.sub)) return c.json({ error: "Account suspended." }, 403);
@@ -1269,39 +1375,55 @@ app.delete("/v1/me", async (c) => {
 
   for (const net of memberships.results ?? []) {
     const stub = c.env.NETWORK_DO.getByName(net.do_id);
-    const nodes = await stub.listNodes();
-    const userNodeIds = nodes.filter((n) => n.user_id === claims.sub).map((n) => n.id);
+    const userNodeIds = await stub.listNodeIdsForUser(claims.sub);
     if (userNodeIds.length > 0) {
-      const placeholders = userNodeIds.map(() => "?").join(",");
-      const tRows = await c.env.DB.prepare(
-        `SELECT id, cf_zone_id, cf_dns_record_id FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
-      )
-        .bind(net.id, ...userNodeIds)
-        .all<{ id: string; cf_zone_id: string | null; cf_dns_record_id: string | null }>();
-      await cleanupTunnelDnsRecords(c.env, net, tRows.results ?? []);
-      await c.env.DB.prepare(
-        `DELETE FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
-      )
-        .bind(net.id, ...userNodeIds)
-        .run();
+      const chunkSize = 50;
+      for (let i = 0; i < userNodeIds.length; i += chunkSize) {
+        const chunk = userNodeIds.slice(i, i + chunkSize);
+        const placeholders = chunk.map(() => "?").join(",");
+        const tRows = await c.env.DB.prepare(
+          `SELECT id, cf_zone_id, cf_dns_record_id FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
+        )
+          .bind(net.id, ...chunk)
+          .all<{ id: string; cf_zone_id: string | null; cf_dns_record_id: string | null }>();
+        await cleanupTunnelDnsRecords(c.env, net, tRows.results ?? []);
+        await c.env.DB.prepare(
+          `DELETE FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
+        )
+          .bind(net.id, ...chunk)
+          .run();
+      }
     }
     await stub.deleteNodesForUser(claims.sub);
   }
 
-  // Anonymize user reference in audit_logs and remove user row (cascades network_members & subscriptions;
-  // ON DELETE SET NULL clears created_by / invited_by on auth_keys, network_invites, and tunnels).
+  // Anonymize user reference in audit_logs, revoke auth_keys minted by the erased user
+  // (matching member removal/demotion so no orphaned keys remain), and remove the user row.
+  // Note: ON DELETE SET NULL clears remaining created_by / invited_by FKs on network_invites and tunnels;
+  // historical event metadata_json (e.g. member.invited email/username) follows network audit retention.
+  const deletedTargetHash = `sha256:${(await sha256Hex(claims.sub)).slice(0, 16)}`;
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE audit_logs SET actor_user_id = NULL, actor_ip = NULL, user_agent = NULL WHERE actor_user_id = ?").bind(claims.sub),
+    c.env.DB.prepare("DELETE FROM auth_keys WHERE created_by = ?").bind(claims.sub),
     c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(claims.sub),
   ]);
 
-  await auditLog(c, {
-    network_id: "_auth",
-    actor_user_id: null,
-    action: "user.deleted",
-    target_type: "user",
-    target_id: claims.sub,
-  });
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO audit_logs (
+         id, network_id, actor_user_id, actor_node_id, action, target_type, target_id,
+         metadata_json, actor_ip, user_agent, request_id, outcome, created_at
+       ) VALUES (?, '_auth', NULL, NULL, 'user.deleted', 'user', ?, '{}', NULL, NULL, ?, 'success', ?)`,
+    )
+      .bind(randomId("aud"), deletedTargetHash, c.get("requestId") || null, Date.now())
+      .run();
+  } catch (err) {
+    jsonLog("error", "audit.insert_failed", {
+      action: "user.deleted",
+      network_id: "_auth",
+      error: err instanceof Error ? err.message : "unknown_error",
+    });
+  }
 
   c.header("Set-Cookie", "wb_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
   return c.json({ ok: true, deleted: true });
@@ -1400,6 +1522,7 @@ app.post("/v1/networks", async (c) => {
 });
 
 app.get("/v1/networks", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -1615,6 +1738,7 @@ app.delete("/v1/networks/:networkId", async (c) => {
 });
 
 app.get("/v1/networks/:networkId/audit-logs", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -1751,6 +1875,7 @@ app.get("/v1/networks/:networkId/audit-logs/export", async (c) => {
 // ---- Team Members & Invites ----
 
 app.get("/v1/networks/:networkId/members", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -2034,17 +2159,18 @@ app.delete("/v1/networks/:networkId/members/:userId", async (c) => {
   }
 
   const stub = c.env.NETWORK_DO.getByName(membership.network.do_id);
-  const existingNodes = await stub.listNodes();
-  const memberNodeIds = existingNodes.filter((n) => n.user_id === targetUserId).map((n) => n.id);
-  let tunnelRows: Array<{ cf_zone_id: string | null; cf_dns_record_id: string | null }> = [];
-  if (memberNodeIds.length > 0) {
-    const placeholders = memberNodeIds.map(() => "?").join(",");
+  const memberNodeIds = await stub.listNodeIdsForUser(targetUserId);
+  const tunnelRows: Array<{ cf_zone_id: string | null; cf_dns_record_id: string | null }> = [];
+  const chunkSize = 50;
+  for (let i = 0; i < memberNodeIds.length; i += chunkSize) {
+    const chunk = memberNodeIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => "?").join(",");
     const tRes = await c.env.DB.prepare(
       `SELECT cf_zone_id, cf_dns_record_id FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
     )
-      .bind(networkId, ...memberNodeIds)
+      .bind(networkId, ...chunk)
       .all<{ cf_zone_id: string | null; cf_dns_record_id: string | null }>();
-    tunnelRows = tRes.results ?? [];
+    tunnelRows.push(...(tRes.results ?? []));
   }
 
   // 5.13: Revoke DO nodes & close viewer sockets BEFORE removing D1 membership so a DO failure
@@ -2060,12 +2186,13 @@ app.delete("/v1/networks/:networkId/members/:userId", async (c) => {
     c.env.DB.prepare("DELETE FROM auth_keys WHERE network_id = ? AND created_by = ?")
       .bind(networkId, targetUserId),
   ];
-  if (memberNodeIds.length > 0) {
-    const placeholders = memberNodeIds.map(() => "?").join(",");
+  for (let i = 0; i < memberNodeIds.length; i += chunkSize) {
+    const chunk = memberNodeIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => "?").join(",");
     d1Batch.push(
       c.env.DB.prepare(
         `DELETE FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
-      ).bind(networkId, ...memberNodeIds),
+      ).bind(networkId, ...chunk),
     );
   }
   await c.env.DB.batch(d1Batch);
@@ -2085,6 +2212,7 @@ app.delete("/v1/networks/:networkId/members/:userId", async (c) => {
 // ---- Auth Keys ----
 
 app.get("/v1/networks/:networkId/auth-keys", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -2101,8 +2229,12 @@ app.get("/v1/networks/:networkId/auth-keys", async (c) => {
      FROM auth_keys WHERE network_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
   )
     .bind(networkId, limit, offset)
-    .all();
-  return c.json({ auth_keys: rows.results });
+    .all<{ tags_json?: string } & Record<string, unknown>>();
+  const authKeys = (rows.results ?? []).map((row) => ({
+    ...row,
+    tags: safeParseTagsJson(row.tags_json),
+  }));
+  return c.json({ auth_keys: authKeys });
 });
 
 app.post("/v1/networks/:networkId/auth-keys", async (c) => {
@@ -2229,12 +2361,17 @@ app.post("/v1/networks/:networkId/nodes", async (c) => {
   let isExitNode = false;
   let nodeName = parsed.data.name;
   let network: NetworkRow | null = null;
+  let pendingAuthKeyId: string | null = null;
 
   if (parsed.data.auth_key) {
-    const keyRow = await verifyAndConsumeAuthKey(c.env.DB, networkId, parsed.data.auth_key);
+    // Read-only lookup first so rejected enrollments never burn single-use / max_uses keys.
+    const keyRow = await lookupAuthKey(c.env.DB, networkId, parsed.data.auth_key);
     if (!keyRow) return c.json({ error: "Invalid or expired auth key." }, 401);
+    if (!keyRow.created_by) {
+      return c.json({ error: "Auth key creator account no longer exists." }, 403);
+    }
     // 6.13: Reject auth keys minted by a suspended creator.
-    if (keyRow.created_by && (await isUserSuspended(c.env.DB, keyRow.created_by))) {
+    if (await isUserSuspended(c.env.DB, keyRow.created_by)) {
       return c.json({ error: "Auth key creator account is suspended." }, 403);
     }
     network = await c.env.DB.prepare("SELECT * FROM networks WHERE id = ?")
@@ -2242,10 +2379,11 @@ app.post("/v1/networks/:networkId/nodes", async (c) => {
       .first<NetworkRow>();
     if (!network) return c.json({ error: "Network not found." }, 404);
     actorUserId = keyRow.created_by;
+    pendingAuthKeyId = keyRow.id;
     preApproved = keyRow.pre_approved === 1;
     ephemeral = keyRow.ephemeral === 1 || ephemeral;
     // Security: auth-key enrollments inherit tags and exit-node flag exclusively from the admin-minted key.
-    tags = JSON.parse(keyRow.tags_json) as string[];
+    tags = safeParseTagsJson(keyRow.tags_json);
     isExitNode = keyRow.is_exit_node === 1;
     if (nodeName === "wirebeam-node" && keyRow.label) {
       const slug = keyRow.label
@@ -2307,6 +2445,13 @@ app.post("/v1/networks/:networkId/nodes", async (c) => {
         );
       }
     }
+  }
+
+  let consumedAuthKeyId: string | null = null;
+  if (pendingAuthKeyId) {
+    const consumed = await consumeAuthKeyById(c.env.DB, pendingAuthKeyId);
+    if (!consumed) return c.json({ error: "Invalid or expired auth key." }, 401);
+    consumedAuthKeyId = pendingAuthKeyId;
   }
 
   const nodeId = randomId("node");
@@ -2378,6 +2523,16 @@ app.post("/v1/networks/:networkId/nodes", async (c) => {
       201,
     );
   } catch (err) {
+    if (consumedAuthKeyId) {
+      await refundAuthKeyById(c.env.DB, consumedAuthKeyId).catch((refundErr) => {
+        jsonLog("error", "auth_key.refund_failed", {
+          request_id: c.get("requestId") || null,
+          network_id: networkId,
+          auth_key_id: consumedAuthKeyId,
+          error: refundErr instanceof Error ? refundErr.message : "unknown_error",
+        });
+      });
+    }
     const rawMsg = err instanceof Error ? err.message : "";
     jsonLog("error", "node.register_failed", {
       request_id: c.get("requestId") || null,
@@ -2392,6 +2547,7 @@ app.post("/v1/networks/:networkId/nodes", async (c) => {
 });
 
 app.get("/v1/networks/:networkId/nodes", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -2399,7 +2555,7 @@ app.get("/v1/networks/:networkId/nodes", async (c) => {
   if (!membership) return c.json({ error: "Network not found or access denied." }, 404);
 
   const stub = c.env.NETWORK_DO.getByName(membership.network.do_id);
-  const nodes = await stub.listNodes();
+  const nodes = await listAllNodes(stub);
   return c.json({ nodes });
 });
 
@@ -2437,6 +2593,12 @@ app.post("/v1/networks/:networkId/nodes/bulk", async (c) => {
     for (let i = 0; i < result.deleted_ids.length; i += chunkSize) {
       const chunk = result.deleted_ids.slice(i, i + chunkSize);
       const placeholders = chunk.map(() => "?").join(",");
+      const tunnelRows = await c.env.DB.prepare(
+        `SELECT cf_zone_id, cf_dns_record_id FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
+      )
+        .bind(networkId, ...chunk)
+        .all<{ cf_zone_id: string | null; cf_dns_record_id: string | null }>();
+      await cleanupTunnelDnsRecords(c.env, membership.network, tunnelRows.results ?? []);
       await c.env.DB.prepare(
         `DELETE FROM tunnels WHERE network_id = ? AND node_id IN (${placeholders})`,
       )
@@ -2547,34 +2709,6 @@ app.get("/v1/networks/:networkId/nodes/export", async (c) => {
   return c.body(rows.join("\n") + "\n");
 });
 
-
-app.get("/v1/auth/oauth/:provider/start", (c) => {
-  const provider = c.req.param("provider").toLowerCase();
-  if (provider !== "google" && provider !== "apple" && provider !== "microsoft") {
-    return c.json({ error: "Unsupported OAuth provider. Use google, apple, or microsoft." }, 400);
-  }
-  const envMap = c.env as unknown as Record<string, string | undefined>;
-  const clientIdKey = `OAUTH_${provider.toUpperCase()}_CLIENT_ID`;
-  const clientId = envMap[clientIdKey];
-  if (!clientId) {
-    return c.json({ error: `${provider} OAuth is not configured on this server.`, configured: false }, 501);
-  }
-  const redirectUri = `${publicBaseUrl(c.env, new URL(c.req.url).origin)}/v1/auth/oauth/${provider}/callback`;
-  const authBase =
-    provider === "google"
-      ? "https://accounts.google.com/o/oauth2/v2/auth"
-      : provider === "apple"
-        ? "https://appleid.apple.com/auth/authorize"
-        : "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
-  const stateToken = randomToken("oauth_st");
-  const url = new URL(authBase);
-  url.searchParams.set("client_id", clientId);
-  url.searchParams.set("redirect_uri", redirectUri);
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", provider === "apple" ? "name email" : "openid email profile");
-  url.searchParams.set("state", stateToken);
-  return c.json({ provider, authorize_url: url.toString(), state: stateToken });
-});
 
 app.patch("/v1/networks/:networkId/nodes/:nodeId", async (c) => {
   const claims = await authenticateRequest(c.req.raw, c.env);
@@ -2877,6 +3011,7 @@ app.get("/v1/my-ip", (c) => {
 });
 
 app.get("/v1/networks/:networkId/egress-routes", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -2994,6 +3129,7 @@ app.get("/v1/tunnels/auth", async (c) => {
 });
 
 app.get("/v1/networks/:networkId/tunnels", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims) return c.json({ error: "Unauthorized" }, 401);
 
@@ -3015,7 +3151,7 @@ app.get("/v1/networks/:networkId/tunnels", async (c) => {
   }
 
   const stub = c.env.NETWORK_DO.getByName(network.do_id);
-  const nodes = await stub.listNodes();
+  const nodes = await listAllNodes(stub);
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
   // 0.3: Device-authenticated GET must verify node exists, is approved, and key is not expired.
@@ -3518,6 +3654,7 @@ app.delete("/v1/networks/:networkId/tunnels/:tunnelId", async (c) => {
 });
 
 app.get("/v1/networks/:networkId/events", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -3642,6 +3779,7 @@ app.post("/v1/networks/:networkId/turn-credentials", async (c) => {
 // ---- Rules ----
 
 app.get("/v1/networks/:networkId/policy", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -3688,6 +3826,7 @@ app.patch("/v1/networks/:networkId/policy", async (c) => {
 });
 
 app.get("/v1/networks/:networkId/rules", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
 
@@ -3933,6 +4072,7 @@ const networkAlertsSchema = z.object({
 });
 
 app.get("/v1/networks/:networkId/alerts", async (c) => {
+  setNoStore(c);
   const claims = await authenticateRequest(c.req.raw, c.env);
   if (!claims || claims.scope !== "user") return c.json({ error: "Unauthorized" }, 401);
   if (await isUserSuspended(c.env.DB, claims.sub)) return c.json({ error: "Account suspended." }, 403);

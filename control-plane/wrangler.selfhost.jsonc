@@ -72,6 +72,11 @@
   //     "name": "AUTH_LIMITER",
   //     "namespace_id": "1001",
   //     "simple": { "limit": 60, "period": 60 }
+  //   },
+  //   {
+  //     "name": "TURN_LIMITER",
+  //     "namespace_id": "1002",
+  //     "simple": { "limit": 180, "period": 60 }
   //   }
   // ],
   // Optional vars:

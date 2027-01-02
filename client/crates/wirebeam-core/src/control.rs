@@ -761,14 +761,19 @@ pub async fn run_control_loop_with_options(opts: ControlLoopOptions) {
                                                     let multi_path = crate::config::MultiNetworkConfig::default_path();
                                                     let legacy_path = config_path.clone().unwrap_or_else(DeviceConfig::default_path);
                                                     let _ = tokio::task::spawn_blocking(move || {
-                                                        let mut multi = crate::config::MultiNetworkConfig::load_or_migrate(&multi_path, &legacy_path);
-                                                        multi.replace_network(&old_net_id, new_cfg.clone());
-                                                        let _ = multi.save(&multi_path);
-                                                        if let Ok(existing_legacy) = DeviceConfig::load(&legacy_path) {
-                                                            if existing_legacy.network_id == old_net_id {
-                                                                let _ = new_cfg.save(&legacy_path);
-                                                            }
-                                                        }
+                                                        let _ = crate::config::MultiNetworkConfig::update_locked(
+                                                            &multi_path,
+                                                            &legacy_path,
+                                                            |multi| {
+                                                                multi.replace_network(&old_net_id, new_cfg.clone());
+                                                                if let Ok(existing_legacy) = DeviceConfig::load(&legacy_path) {
+                                                                    if existing_legacy.network_id == old_net_id {
+                                                                        let _ = new_cfg.save(&legacy_path);
+                                                                    }
+                                                                }
+                                                                ((), true)
+                                                            },
+                                                        );
                                                     })
                                                     .await;
                                                     if let Some(ref tx) = moved_tx {

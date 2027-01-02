@@ -119,11 +119,13 @@ verify_ed25519_sig() {
 
 is_privileged_dir() {
   _dir="$1"
-  [ -d "$_dir" ] || return 1
+  [ -d "$_dir" ] && [ ! -L "$_dir" ] || return 1
   # Check that the directory is owned by root (uid 0) and not group/other writable.
   _stat="$(ls -ld "$_dir" 2>/dev/null || true)"
   case "$_stat" in
     d????w????*|d???????w?*) return 1 ;;
+    d*) ;;
+    *) return 1 ;;
   esac
   if [ "$(uname -s)" = "Darwin" ]; then
     _owner_uid="$(stat -f '%u' "$_dir" 2>/dev/null || echo 1)"
@@ -226,6 +228,43 @@ else
   echo "Note: WIREBEAM_RELEASE_PUBKEY not set; relying on HTTPS + SHA-256 verification. Set WIREBEAM_RELEASE_PUBKEY for Ed25519 signature verification."
 fi
 
+# Validate archive entries before extracting (reject absolute paths, '..', symlinks, hardlinks, and device nodes).
+if ! tar -tvzf "$TMP/wirebeam.tar.gz" > "$TMP/tar.tv"; then
+  echo "Error: failed to inspect archive entry types; aborting." >&2
+  exit 1
+fi
+while IFS= read -r _entry; do
+  _entry="${_entry#"${_entry%%[![:space:]]*}"}"
+  [ -z "$_entry" ] && continue
+  case "$_entry" in
+    -*|d*) ;;
+    *)
+      echo "Error: refusing unsafe archive entry type: ${_entry}" >&2
+      exit 1
+      ;;
+  esac
+  case "$_entry" in
+    *" -> "*|*" link to "*)
+      echo "Error: refusing archive link entry: ${_entry}" >&2
+      exit 1
+      ;;
+  esac
+done < "$TMP/tar.tv"
+
+if ! tar -tzf "$TMP/wirebeam.tar.gz" > "$TMP/tar.tz"; then
+  echo "Error: failed to list archive paths; aborting." >&2
+  exit 1
+fi
+while IFS= read -r _path; do
+  [ -z "$_path" ] && continue
+  case "$_path" in
+    /*|\\*|..|../*|*/..|*/../*|*\\..\\*|..\\*|*\\..)
+      echo "Error: refusing unsafe archive path: ${_path}" >&2
+      exit 1
+      ;;
+  esac
+done < "$TMP/tar.tz"
+
 tar -xzf "$TMP/wirebeam.tar.gz" -C "$TMP"
 
 RUN_SUDO=""
@@ -264,11 +303,13 @@ if [ "$OS" = "darwin" ] && [ -d "$TMP/Wirebeam.app" ]; then
   $RUN_SUDO chmod -R go-w "$APPS_DIR/Wirebeam.app"
   echo "Installed Wirebeam.app to ${APPS_DIR}/Wirebeam.app."
 
-  # Install privileged LaunchDaemon binary into /Library/Application Support/Wirebeam/ (root:wheel 0755)
+  # Install privileged LaunchDaemon binary and root-owned config dir under /Library/Application Support/Wirebeam/
   DAEMON_DIR="/Library/Application Support/Wirebeam"
+  DAEMON_CFG_DIR="${DAEMON_DIR}/config"
   DAEMON_BIN="${DAEMON_DIR}/wirebeam-daemon"
   $RUN_SUDO install -d -o root -g wheel -m 0755 "$DAEMON_DIR"
-  if ! is_privileged_dir "$DAEMON_DIR"; then
+  $RUN_SUDO install -d -o root -g wheel -m 0700 "$DAEMON_CFG_DIR"
+  if ! is_privileged_dir "$DAEMON_DIR" || ! is_privileged_dir "$DAEMON_CFG_DIR"; then
     echo "Error: privileged daemon directory '${DAEMON_DIR}' is not safely owned by root." >&2
     exit 1
   fi
@@ -280,18 +321,49 @@ if [ "$OS" = "darwin" ] && [ -d "$TMP/Wirebeam.app" ]; then
 
   PLIST_PATH="/Library/LaunchDaemons/io.wirebeam.daemon.plist"
   INVOKING_HOME="$(resolve_invoking_home)"
-  CFG_DIR="${INVOKING_HOME}/.config/wirebeam"
-  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
-    $RUN_SUDO -u "$SUDO_USER" mkdir -p "$CFG_DIR"
-  else
-    mkdir -p "$CFG_DIR"
-  fi
+  USER_CFG_DIR="${INVOKING_HOME}/.config/wirebeam"
+  # One-time migration from user-owned ~/.config/wirebeam into root-owned 0700 DAEMON_CFG_DIR.
+  for _cfg_file in state.json networks.json private.key; do
+    _src="${USER_CFG_DIR}/${_cfg_file}"
+    _dst="${DAEMON_CFG_DIR}/${_cfg_file}"
+    if [ -f "$_src" ] && [ ! -L "$_src" ] && ! $RUN_SUDO test -e "$_dst"; then
+      $RUN_SUDO install -o root -g wheel -m 0600 "$_src" "$_dst"
+      if [ "$_cfg_file" = "state.json" ] || [ "$_cfg_file" = "networks.json" ]; then
+        if command -v osascript >/dev/null 2>&1; then
+          _rewritten="$TMP/migrated-${_cfg_file}"
+          (umask 077; : > "$_rewritten")
+          if WB_CFG_SRC="$_src" WB_CFG_KEY="${DAEMON_CFG_DIR}/private.key" WB_CFG_TYPE="$_cfg_file" \
+            /usr/bin/osascript -l JavaScript -e '
+              ObjC.import("Foundation");
+              const env = $.NSProcessInfo.processInfo.environment;
+              const src = ObjC.unwrap(env.objectForKey("WB_CFG_SRC"));
+              const keyPath = ObjC.unwrap(env.objectForKey("WB_CFG_KEY"));
+              const kind = ObjC.unwrap(env.objectForKey("WB_CFG_TYPE"));
+              const raw = $.NSString.stringWithContentsOfFileEncodingError(src, $.NSUTF8StringEncoding, null);
+              const obj = JSON.parse(ObjC.unwrap(raw));
+              if (kind === "state.json") {
+                obj.private_key_path = keyPath;
+              } else if (kind === "networks.json") {
+                delete obj.user_token;
+                if (Array.isArray(obj.networks)) {
+                  for (const n of obj.networks) { n.private_key_path = keyPath; }
+                }
+              }
+              JSON.stringify(obj, null, 2);
+            ' > "$_rewritten" 2>/dev/null && [ -s "$_rewritten" ]; then
+            $RUN_SUDO install -o root -g wheel -m 0600 "$_rewritten" "$_dst"
+          fi
+          rm -f "$_rewritten"
+        fi
+      fi
+    fi
+  done
   $RUN_SUDO install -d -o root -g wheel -m 0755 /var/run/wirebeam
   $RUN_SUDO pkill -x wirebeam-daemon 2>/dev/null || true
   $RUN_SUDO rm -f /var/run/wirebeam/daemon.sock /tmp/wirebeam-daemon.sock
 
   DAEMON_BIN_XML="$(xml_escape "$DAEMON_BIN")"
-  CFG_DIR_XML="$(xml_escape "$CFG_DIR")"
+  CFG_DIR_XML="$(xml_escape "$DAEMON_CFG_DIR")"
   cat << PLIST > "$TMP/io.wirebeam.daemon.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -358,13 +430,16 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Dedicated system user ('wirebeam') is recommended for new installs; see packaging/systemd/wirebeam-daemon.service.
+# By default this unit runs as root for TUN creation, exit-node iptables NAT, and low-port bindings.
+# For optional hardened non-root operation, run `chown -R wirebeam:wirebeam /var/lib/wirebeam`,
+# set User=wirebeam / Group=wirebeam, and add CAP_NET_RAW (and CAP_NET_BIND_SERVICE if needed) to AmbientCapabilities.
+# See packaging/systemd/wirebeam-daemon.service for details.
 Environment=WIREBEAM_CONFIG_DIR=/var/lib/wirebeam
 ExecStart=${INSTALL_DIR}/wirebeam-daemon
 Restart=always
 RestartSec=3
 AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
@@ -406,8 +481,8 @@ if [ -n "$JOIN_TOKEN" ]; then
       _up_help="$("$INSTALL_DIR/wirebeam" up --help 2>&1 || true)"
       if printf '%s\n' "$_up_help" | grep -q -- '--key-stdin'; then
         printf '%s\n' "$JOIN_TOKEN" | "$INSTALL_DIR/wirebeam" up --key-stdin
-      elif printf '%s\n' "$_up_help" | grep -q 'WIREBEAM_AUTH_KEY'; then
-        WIREBEAM_AUTH_KEY="$JOIN_TOKEN" "$INSTALL_DIR/wirebeam" up
+      elif printf '%s\n' "$_up_help" | grep -q 'WIREBEAM_JOIN_TOKEN'; then
+        WIREBEAM_JOIN_TOKEN="$JOIN_TOKEN" "$INSTALL_DIR/wirebeam" up
       else
         "$INSTALL_DIR/wirebeam" up --key "$JOIN_TOKEN"
       fi

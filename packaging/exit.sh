@@ -99,8 +99,16 @@ verify_install_script() {
       exit 1
     fi
     if ! curl_secure "$_sig_url" -o "$TMP/install.sh.sig" 2>/dev/null; then
-      echo "Error: failed to download signature ${_sig_url}; aborting." >&2
-      exit 1
+      if [ -z "${WIREBEAM_INSTALL_SCRIPT_URL:-}" ] \
+        && curl_secure "${BASE_URL}/releases/install.sh" -o "$TMP/install.sh.release" 2>/dev/null \
+        && curl_secure "${BASE_URL}/releases/install.sh.sig" -o "$TMP/install.sh.sig" 2>/dev/null; then
+        _script="$TMP/install.sh.release"
+        INSTALL_TMP="$_script"
+        chmod 0600 "$INSTALL_TMP"
+      else
+        echo "Error: failed to download signature ${_sig_url}; aborting." >&2
+        exit 1
+      fi
     fi
     _sig_len="$(wc -c < "$TMP/install.sh.sig" | tr -d '[:space:]')"
     if [ "$_sig_len" -eq 64 ]; then
@@ -157,6 +165,8 @@ verify_install_script() {
       exit 1
     fi
     echo "Verified SHA-256 checksum for install.sh."
+  else
+    echo "Warning: ${_sha_url} not found; proceeding on HTTPS only. Set WIREBEAM_RELEASE_PUBKEY for Ed25519 signature verification." >&2
   fi
 }
 

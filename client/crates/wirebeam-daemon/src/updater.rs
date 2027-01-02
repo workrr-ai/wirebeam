@@ -69,11 +69,23 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 
 pub fn is_allowed_releases_url(url: &str) -> bool {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://") {
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.host_str().is_none() {
+        return false;
+    }
+    if parsed.scheme() == "https" {
         return true;
     }
     if cfg!(debug_assertions) || cfg!(test) {
-        return trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://localhost");
+        return parsed.scheme() == "http"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     }
     false
 }
@@ -368,6 +380,15 @@ async fn check_and_apply_update(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if !is_allowed_releases_url(attempt.url().as_str()) {
+                attempt.error("refusing redirect to disallowed non-HTTPS releases URL")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?;
     let manifest_resp = client
         .get(format!("{base}/latest.json"))
@@ -762,6 +783,9 @@ mod tests {
         assert!(is_allowed_releases_url("https://wirebeam.io/releases"));
         assert!(is_allowed_releases_url("http://127.0.0.1:8080/releases"));
         assert!(is_allowed_releases_url("http://localhost:8080/releases"));
+        assert!(is_allowed_releases_url("http://[::1]:8080/releases"));
+        assert!(!is_allowed_releases_url("http://127.0.0.1.evil.com/releases"));
+        assert!(!is_allowed_releases_url("http://localhost.evil.com/releases"));
         assert!(!is_allowed_releases_url("http://wirebeam.io/releases"));
         assert!(!is_allowed_releases_url("ftp://wirebeam.io/releases"));
     }

@@ -53,6 +53,7 @@ fn require_allowed_control_url(url: &str) -> Result<String, Box<dyn std::error::
 
 fn build_http_client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
     Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()?)
@@ -62,6 +63,15 @@ fn build_update_http_client() -> Result<reqwest::Client, Box<dyn std::error::Err
     Ok(reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if !is_allowed_releases_url(attempt.url().as_str()) {
+                attempt.error("refusing redirect to disallowed non-HTTPS releases URL")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?)
 }
 
@@ -537,9 +547,15 @@ async fn register_with_auth_key(
         private_key_path: key_path.to_string_lossy().to_string(),
     };
     cfg.save(&DeviceConfig::default_path())?;
-    let mut multi = MultiNetworkConfig::load_default();
-    multi.upsert_profile(cfg.clone(), true);
-    multi.save(&MultiNetworkConfig::default_path())?;
+    let cfg_clone = cfg.clone();
+    MultiNetworkConfig::update_locked(
+        &MultiNetworkConfig::default_path(),
+        &DeviceConfig::default_path(),
+        |multi| {
+            multi.upsert_profile(cfg_clone, true);
+            ((), true)
+        },
+    )?;
     println!("Connected node '{}' ({})", cfg.node_name, cfg.ipv4_cidr);
     println!("Saved device config to {}", DeviceConfig::default_path().display());
     Ok(cfg)
@@ -717,11 +733,18 @@ async fn interactive_email_login(
         private_key_path: key_path.to_string_lossy().to_string(),
     };
     cfg.save(&DeviceConfig::default_path())?;
-    let mut multi = MultiNetworkConfig::load_default();
-    multi.control_url = base;
-    multi.user_token = Some(user_token.to_string());
-    multi.upsert_profile(cfg.clone(), true);
-    multi.save(&MultiNetworkConfig::default_path())?;
+    let cfg_clone = cfg.clone();
+    let user_tok = user_token.to_string();
+    MultiNetworkConfig::update_locked(
+        &MultiNetworkConfig::default_path(),
+        &DeviceConfig::default_path(),
+        |multi| {
+            multi.control_url = base;
+            multi.user_token = Some(user_tok);
+            multi.upsert_profile(cfg_clone, true);
+            ((), true)
+        },
+    )?;
     println!("Connected '{}' ({})", cfg.node_name, cfg.ipv4_cidr);
     Ok(cfg)
 }
@@ -856,11 +879,23 @@ fn resolve_install_dir() -> Result<String, Box<dyn std::error::Error>> {
 
 fn is_allowed_releases_url(url: &str) -> bool {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://") {
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.host_str().is_none() {
+        return false;
+    }
+    if parsed.scheme() == "https" {
         return true;
     }
     if cfg!(debug_assertions) || cfg!(test) {
-        return trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://localhost");
+        return parsed.scheme() == "http"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     }
     false
 }
@@ -1501,7 +1536,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = &mut multi;
         }
         Commands::Connect { network, name } => {
-            let mut multi = MultiNetworkConfig::load_default();
+            let multi = MultiNetworkConfig::load_default();
             let needle = network.trim().to_lowercase();
             let mut target_id = multi
                 .networks
@@ -1615,8 +1650,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     public_key: kp.public_base64(),
                     private_key_path: key_path.to_string_lossy().to_string(),
                 };
-                multi.upsert_profile(cfg, true);
-                multi.save(&MultiNetworkConfig::default_path())?;
+                MultiNetworkConfig::update_locked(
+                    &MultiNetworkConfig::default_path(),
+                    &DeviceConfig::default_path(),
+                    |m| {
+                        m.upsert_profile(cfg, true);
+                        ((), true)
+                    },
+                )?;
                 target_id = Some(nid);
             }
 
@@ -1877,7 +1918,7 @@ fn resolve_release_pubkey(
         Some(key) => Ok(Some(key)),
         None if allow_unsigned => Ok(None),
         None => Err(
-            "Release Ed25519 public key is not configured; refusing unverified update (set WIREBEAM_ALLOW_UNSIGNED_UPDATES=1 to override in local dev)."
+            "Release Ed25519 public key is not configured; refusing unverified update."
                 .to_string(),
         ),
     }
@@ -1983,5 +2024,46 @@ mod tests {
         let too_big = b"0123456789abcdef\n";
         let mut r2 = BufReader::new(&too_big[..]);
         assert!(read_bounded_line(&mut r2, 8).await.is_err());
+    }
+
+    #[test]
+    fn releases_url_rejects_loopback_prefix_spoofs() {
+        assert!(is_allowed_releases_url("https://wirebeam.io/releases"));
+        assert!(is_allowed_releases_url("http://127.0.0.1:8080/releases"));
+        assert!(is_allowed_releases_url("http://localhost:8080/releases"));
+        assert!(is_allowed_releases_url("http://[::1]:8080/releases"));
+        assert!(!is_allowed_releases_url("http://127.0.0.1.evil.com/releases"));
+        assert!(!is_allowed_releases_url("http://localhost.evil.com/releases"));
+        assert!(!is_allowed_releases_url("http://wirebeam.io/releases"));
+        assert!(!is_allowed_releases_url("ftp://wirebeam.io/releases"));
+    }
+
+    #[tokio::test]
+    async fn api_http_client_refuses_redirects() {
+        let secret_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret_addr = secret_srv.local_addr().unwrap();
+        let redir_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_srv.local_addr().unwrap();
+
+        let redir_task = tokio::spawn(async move {
+            let (mut s, _) = redir_srv.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut s, &mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{secret_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut s, resp.as_bytes()).await;
+        });
+
+        let client = build_http_client().unwrap();
+        let resp = client
+            .post(format!("http://{redir_addr}/v1/networks/n1/nodes"))
+            .json(&json!({ "auth_key": "wb_ak_secret" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 307);
+        assert!(tokio::time::timeout(Duration::from_millis(100), secret_srv.accept()).await.is_err());
+        redir_task.await.unwrap();
     }
 }

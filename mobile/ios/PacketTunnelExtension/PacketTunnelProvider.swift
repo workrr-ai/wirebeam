@@ -256,7 +256,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func resolvedKeychainAccessGroup() -> String {
         if let value = Bundle.main.object(forInfoDictionaryKey: "WirebeamKeychainAccessGroup") as? String {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !trimmed.contains("$(") {
+            if !trimmed.isEmpty && !trimmed.contains("$(") && !trimmed.hasPrefix(".") {
                 return trimmed
             }
         }

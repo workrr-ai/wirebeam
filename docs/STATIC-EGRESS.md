@@ -17,7 +17,7 @@ This mints a **single-use, pre-approved exit-node Setup Key** (shown once, expir
 ### 1. Linux VPS 1-Liner (Ubuntu / Debian / RHEL / Amazon Linux)
 
 ```sh
-curl -fsSL https://wirebeam.io/exit.sh | sudo sh -s -- <wb_join_...>
+curl --proto '=https' --tlsv1.2 -fsSL https://wirebeam.io/exit.sh | WIREBEAM_AUTH_KEY=<wb_join_...> sudo --preserve-env=WIREBEAM_AUTH_KEY sh
 ```
 
 What `exit.sh` automates:
@@ -51,7 +51,7 @@ write_files:
       net.ipv4.ip_forward = 1
 runcmd:
   - sysctl --system
-  - curl -fsSL https://wirebeam.io/exit.sh | sh -s -- <wb_join_...>
+  - sh -eu -c 'TMP="$(mktemp)"; trap "rm -f \"$TMP\"" EXIT; curl --proto "=https" --tlsv1.2 -fsSL https://wirebeam.io/exit.sh -o "$TMP"; WIREBEAM_AUTH_KEY="<wb_join_...>" sh "$TMP"'
 ```
 
 ### 4. Docker Egress Container

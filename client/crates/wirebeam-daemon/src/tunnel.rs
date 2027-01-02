@@ -4,6 +4,7 @@ use reqwest::{redirect::Policy, Method};
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, RwLock, Semaphore};
@@ -17,15 +18,90 @@ use wirebeam_core::state::{AccessRule, PeerInfo};
 
 const MAX_REQUEST_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 15 * 1024 * 1024;
+const MAX_TOTAL_INFLIGHT_BODY_BYTES: usize = 64 * 1024 * 1024;
 const WS_CHUNK_BYTES: usize = 256 * 1024;
 const MAX_PENDING_REQUESTS: usize = 32;
 const MAX_CONCURRENT_TUNNEL_REQUESTS: usize = 32;
 const PENDING_TTL: Duration = Duration::from_secs(30);
 const PENDING_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
+struct ByteBudget {
+    used: AtomicUsize,
+    max: usize,
+}
+
+struct ByteBudgetGuard {
+    budget: Arc<ByteBudget>,
+    reserved: usize,
+}
+
+impl ByteBudget {
+    fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self {
+            used: AtomicUsize::new(0),
+            max,
+        })
+    }
+
+    fn try_reserve(self: &Arc<Self>, bytes: usize) -> Result<ByteBudgetGuard, &'static str> {
+        let mut cur = self.used.load(Ordering::Relaxed);
+        loop {
+            let next = cur
+                .checked_add(bytes)
+                .filter(|&v| v <= self.max)
+                .ok_or("global tunnel memory budget exceeded")?;
+            match self
+                .used
+                .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed)
+            {
+                Ok(_) => {
+                    return Ok(ByteBudgetGuard {
+                        budget: Arc::clone(self),
+                        reserved: bytes,
+                    });
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl ByteBudgetGuard {
+    fn try_grow(&mut self, additional: usize) -> Result<(), &'static str> {
+        let mut cur = self.budget.used.load(Ordering::Relaxed);
+        loop {
+            let next = cur
+                .checked_add(additional)
+                .filter(|&v| v <= self.budget.max)
+                .ok_or("global tunnel memory budget exceeded")?;
+            match self.budget.used.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    self.reserved += additional;
+                    return Ok(());
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ByteBudgetGuard {
+    fn drop(&mut self) {
+        if self.reserved > 0 {
+            self.budget.used.fetch_sub(self.reserved, Ordering::SeqCst);
+        }
+    }
+}
+
 struct PendingReq {
     req: TunnelHttpRequestPayload,
     body: Vec<u8>,
+    budget_guard: ByteBudgetGuard,
     next_seq: u32,
     last_chunk_at: Instant,
 }
@@ -168,9 +244,12 @@ async fn send_error(
         .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy_single_request(
     req: TunnelHttpRequestPayload,
     body: Vec<u8>,
+    body_budget: ByteBudgetGuard,
+    budget: Arc<ByteBudget>,
     cmd_tx: mpsc::Sender<ControlCommand>,
     state: Arc<RwLock<MeshState>>,
     clients: TunnelClients,
@@ -223,7 +302,9 @@ async fn proxy_single_request(
         builder = builder.body(body);
     }
 
-    let mut resp = match builder.send().await {
+    let send_res = builder.send().await;
+    drop(body_budget);
+    let mut resp = match send_res {
         Ok(r) => r,
         Err(e) => {
             let status = if e.is_timeout() { 504 } else { 502 };
@@ -251,12 +332,23 @@ async fn proxy_single_request(
         }
     }
 
+    let mut resp_budget = match budget.try_reserve(0) {
+        Ok(g) => g,
+        Err(e) => {
+            send_error(&cmd_tx, &req.req_id, 503, e).await;
+            return;
+        }
+    };
     let mut bytes = Vec::new();
     loop {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
                 if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY_BYTES {
                     send_error(&cmd_tx, &req.req_id, 502, "Response exceeded 15 MB tunnel limit.").await;
+                    return;
+                }
+                if let Err(e) = resp_budget.try_grow(chunk.len()) {
+                    send_error(&cmd_tx, &req.req_id, 503, e).await;
                     return;
                 }
                 bytes.extend_from_slice(&chunk);
@@ -348,10 +440,13 @@ async fn evict_expired_pending(
     count
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_proxy_with_limit(
     semaphore: &Arc<Semaphore>,
     req: TunnelHttpRequestPayload,
     body: Vec<u8>,
+    body_budget: ByteBudgetGuard,
+    budget: Arc<ByteBudget>,
     cmd_tx: mpsc::Sender<ControlCommand>,
     state: Arc<RwLock<MeshState>>,
     clients: TunnelClients,
@@ -367,7 +462,7 @@ fn spawn_proxy_with_limit(
     };
     tokio::spawn(async move {
         let _permit = permit;
-        proxy_single_request(req, body, cmd_tx, state, clients, mesh_cidr).await;
+        proxy_single_request(req, body, body_budget, budget, cmd_tx, state, clients, mesh_cidr).await;
     });
 }
 
@@ -385,6 +480,7 @@ pub async fn run_tunnel_worker(
         }
     };
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNEL_REQUESTS));
+    let budget = ByteBudget::new(MAX_TOTAL_INFLIGHT_BODY_BYTES);
     let mut pending: HashMap<String, PendingReq> = HashMap::new();
     let mut sweep = tokio::time::interval(PENDING_SWEEP_INTERVAL);
 
@@ -410,11 +506,16 @@ pub async fn run_tunnel_worker(
                                 send_error(&cmd_tx, &req.req_id, 503, "Too many pending chunked tunnel requests.").await;
                                 continue;
                             }
+                            let Ok(guard) = budget.try_reserve(0) else {
+                                send_error(&cmd_tx, &req.req_id, 503, "Global tunnel memory budget exceeded.").await;
+                                continue;
+                            };
                             pending.insert(
                                 req.req_id.clone(),
                                 PendingReq {
                                     req,
                                     body: Vec::new(),
+                                    budget_guard: guard,
                                     next_seq: 0,
                                     last_chunk_at: Instant::now(),
                                 },
@@ -431,10 +532,19 @@ pub async fn run_tunnel_worker(
                                     continue;
                                 }
                             };
+                            let body_budget = match budget.try_reserve(body.len()) {
+                                Ok(g) => g,
+                                Err(e) => {
+                                    send_error(&cmd_tx, &req.req_id, 503, e).await;
+                                    continue;
+                                }
+                            };
                             spawn_proxy_with_limit(
                                 &semaphore,
                                 req,
                                 body,
+                                body_budget,
+                                Arc::clone(&budget),
                                 cmd_tx.clone(),
                                 Arc::clone(&state),
                                 clients.clone(),
@@ -464,6 +574,11 @@ pub async fn run_tunnel_worker(
                             send_error(&cmd_tx, &chunk.req_id, 413, "Request body exceeded 10 MB limit.").await;
                             continue;
                         }
+                        if let Err(e) = entry.budget_guard.try_grow(decoded.len()) {
+                            pending.remove(&chunk.req_id);
+                            send_error(&cmd_tx, &chunk.req_id, 503, e).await;
+                            continue;
+                        }
                         entry.next_seq = entry.next_seq.saturating_add(1);
                         entry.last_chunk_at = Instant::now();
                         entry.body.extend_from_slice(&decoded);
@@ -473,6 +588,8 @@ pub async fn run_tunnel_worker(
                                     &semaphore,
                                     finished.req,
                                     finished.body,
+                                    finished.budget_guard,
+                                    Arc::clone(&budget),
                                     cmd_tx.clone(),
                                     Arc::clone(&state),
                                     clients.clone(),
@@ -583,11 +700,13 @@ mod tests {
             body_b64: String::new(),
             body_chunks_following: true,
         };
+        let budget = ByteBudget::new(MAX_TOTAL_INFLIGHT_BODY_BYTES);
         pending.insert(
             "stale".into(),
             PendingReq {
                 req: mk_req("stale"),
                 body: vec![1, 2, 3],
+                budget_guard: budget.try_reserve(3).unwrap(),
                 next_seq: 1,
                 last_chunk_at: old,
             },
@@ -595,6 +714,7 @@ mod tests {
         let evicted = evict_expired_pending(&mut pending, &cmd_tx, Instant::now(), PENDING_TTL).await;
         assert_eq!(evicted, 1);
         assert!(pending.is_empty());
+        assert_eq!(budget.used.load(Ordering::SeqCst), 0);
         match cmd_rx.recv().await.unwrap() {
             ControlCommand::SendRawEnvelope { msg_type, payload, .. } => {
                 assert_eq!(msg_type, "tunnel.http_response_error");
@@ -669,15 +789,20 @@ mod tests {
             body_chunks_following: false,
         };
 
+        let budget = ByteBudget::new(MAX_TOTAL_INFLIGHT_BODY_BYTES);
+        let req_budget = budget.try_reserve(0).unwrap();
         proxy_single_request(
             req,
             Vec::new(),
+            req_budget,
+            Arc::clone(&budget),
             cmd_tx,
             state,
             TunnelClients::build().unwrap(),
             "10.13.0.0/16".to_string(),
         )
         .await;
+        assert_eq!(budget.used.load(Ordering::SeqCst), 0);
         server.await.unwrap();
 
         match cmd_rx.recv().await.unwrap() {
@@ -727,9 +852,13 @@ mod tests {
             body_b64: String::new(),
             body_chunks_following: false,
         };
+        let budget = ByteBudget::new(MAX_TOTAL_INFLIGHT_BODY_BYTES);
+        let req_budget = budget.try_reserve(0).unwrap();
         proxy_single_request(
             req,
             Vec::new(),
+            req_budget,
+            budget,
             cmd_tx,
             state,
             TunnelClients::build().unwrap(),
@@ -745,5 +874,19 @@ mod tests {
             }
             _ => panic!("expected 502 error"),
         }
+    }
+
+    #[test]
+    fn byte_budget_caps_global_usage_and_releases_on_drop() {
+        let budget = ByteBudget::new(10);
+        let mut g1 = budget.try_reserve(6).unwrap();
+        assert!(budget.try_reserve(5).is_err());
+        assert!(g1.try_grow(5).is_err());
+        g1.try_grow(4).unwrap();
+        assert_eq!(budget.used.load(Ordering::SeqCst), 10);
+        assert!(budget.try_reserve(1).is_err());
+        drop(g1);
+        assert_eq!(budget.used.load(Ordering::SeqCst), 0);
+        assert!(budget.try_reserve(10).is_ok());
     }
 }

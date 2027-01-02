@@ -125,7 +125,7 @@ sudo ufw allow in on wirebeam0
 To turn a Linux VPS into an approved exit node with persistent `net.ipv4.ip_forward = 1` and `iptables` MASQUERADE NAT, generate a single-use exit-node key in **Dashboard → Static Egress** and run:
 
 ```sh
-curl -fsSL https://wirebeam.io/exit.sh | sudo sh -s -- <wb_join_...>
+curl --proto '=https' --tlsv1.2 -fsSL https://wirebeam.io/exit.sh | WIREBEAM_AUTH_KEY=<wb_join_...> sudo --preserve-env=WIREBEAM_AUTH_KEY sh
 ```
 
 See **[`docs/STATIC-EGRESS.md`](STATIC-EGRESS.md)** for AWS CloudFormation, `cloud-init`, Docker egress containers, and Scoped CIDR Egress Routes.
@@ -228,7 +228,7 @@ Unprivileged LXC containers need `/dev/net/tun` passed through from the Proxmox 
 2. Restart the container (`pct restart <CTID>`).
 3. Inside the container, install and join Wirebeam:
    ```sh
-   curl -fsSL https://wirebeam.io/install.sh | sh -s -- <wb_join_...>
+   curl --proto '=https' --tlsv1.2 -fsSL https://wirebeam.io/install.sh | WIREBEAM_AUTH_KEY=<wb_join_...> sh
    ```
 
 Even behind strict CGNAT, Wirebeam automatically falls back to Cloudflare Realtime TURN over TLS `443`.
@@ -241,7 +241,7 @@ Create a Setup Key in **Dashboard → Setup Keys** (full-width inline creation p
 
 ```sh
 # Install + join in a single command (macOS / Linux)
-curl -fsSL https://wirebeam.io/install.sh | sh -s -- <wb_join_...>
+curl --proto '=https' --tlsv1.2 -fsSL https://wirebeam.io/install.sh | WIREBEAM_AUTH_KEY=<wb_join_...> sh
 
 # Or join with a custom node name
 wirebeam up --key <wb_join_...> --name ci-runner-01
@@ -277,7 +277,7 @@ wirebeam disconnect staging
 ## Mobile (Android APK & iOS XCFramework)
 
 Cloud releases automatically publish:
-- **Android APK:** [`Wirebeam-android.apk`](https://wirebeam.io/releases/Wirebeam-android.apk) *(unsigned preview APK — enable sideloading or build signed from source; debug APK also available in release artifacts)*
+- **Android APK:** [`Wirebeam-android.apk`](https://wirebeam.io/releases/Wirebeam-android.apk) *(signed release APK)*
 - **iOS XCFramework:** [`WirebeamFFI-ios.xcframework.zip`](https://wirebeam.io/releases/WirebeamFFI-ios.xcframework.zip)
 
 See **[`docs/MOBILE.md`](MOBILE.md)** for full Xcode & Gradle build steps and mobile enrollment.
@@ -305,7 +305,7 @@ See **[`docs/MOBILE.md`](MOBILE.md)** for full Xcode & Gradle build steps and mo
 pkill -x Wirebeam || true
 sudo launchctl bootout system/io.wirebeam.daemon || true
 sudo rm -f /Library/LaunchDaemons/io.wirebeam.daemon.plist
-sudo rm -rf /Applications/Wirebeam.app /usr/local/bin/wirebeam /usr/local/bin/wirebeam-daemon /var/run/wirebeam/daemon.sock /tmp/wirebeam-daemon.sock
+sudo rm -rf /Applications/Wirebeam.app "/Library/Application Support/Wirebeam" /usr/local/bin/wirebeam /usr/local/bin/wirebeam-daemon /var/run/wirebeam/daemon.sock /tmp/wirebeam-daemon.sock
 rm -rf ~/.config/wirebeam
 ```
 

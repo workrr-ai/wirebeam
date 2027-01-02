@@ -208,6 +208,36 @@ try {
   }
 
   $ExtractDir = Join-Path $TmpDir "extract"
+  New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
+  $ExtractRoot = [System.IO.Path]::GetFullPath($ExtractDir)
+  if (-not $ExtractRoot.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+    $ExtractRoot += [System.IO.Path]::DirectorySeparatorChar
+  }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $Zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    foreach ($Entry in $Zip.Entries) {
+      $Name = $Entry.FullName
+      if (-not $Name) { continue }
+      if ($Name.StartsWith("/") -or $Name.StartsWith("\") -or $Name -match '^[A-Za-z]:') {
+        throw "Refusing unsafe absolute archive entry '$Name'."
+      }
+      $Segments = $Name -split '[\\/]'
+      if ($Segments -contains "..") {
+        throw "Refusing unsafe traversal archive entry '$Name'."
+      }
+      $UnixType = (($Entry.ExternalAttributes -shr 16) -band 0xF000)
+      if ($UnixType -ne 0 -and $UnixType -ne 0x8000 -and $UnixType -ne 0x4000) {
+        throw "Refusing unsafe special/link archive entry '$Name'."
+      }
+      $DestPath = [System.IO.Path]::GetFullPath((Join-Path $ExtractRoot $Name))
+      if (-not $DestPath.StartsWith($ExtractRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing archive entry escaping extraction directory: '$Name'."
+      }
+    }
+  } finally {
+    $Zip.Dispose()
+  }
   Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
 
   $WintunSrc = Join-Path $ExtractDir "wintun.dll"
@@ -278,12 +308,12 @@ try {
     $UpHelp = (& $WirebeamExe up --help 2>&1) -join "`n"
     if ($UpHelp -match '--key-stdin') {
       $JoinToken | & $WirebeamExe up --key-stdin
-    } elseif ($UpHelp -match 'WIREBEAM_AUTH_KEY') {
-      $env:WIREBEAM_AUTH_KEY = $JoinToken
+    } elseif ($UpHelp -match 'WIREBEAM_JOIN_TOKEN') {
+      $env:WIREBEAM_JOIN_TOKEN = $JoinToken
       try {
         & $WirebeamExe up
       } finally {
-        Remove-Item Env:WIREBEAM_AUTH_KEY -ErrorAction SilentlyContinue
+        Remove-Item Env:WIREBEAM_JOIN_TOKEN -ErrorAction SilentlyContinue
       }
     } else {
       & $WirebeamExe up --key $JoinToken

@@ -48,7 +48,7 @@ This document describes Wirebeam's trust boundaries, cryptographic guarantees, d
 ## 5. Authentication & Session Model
 
 - Magic-link and admin 6-digit OTPs enforce 5-attempt lockout and atomic single-use SQL updates.
-- Email link redemption (`/auth/callback`, `/invites/accept`) requires `POST` confirmation (preventing email link scanners from auto-consuming tokens) and returns session tokens via URL hash fragment (`/#token=...`).
+- Email link redemption (`/auth/callback`, `/invites/accept`) requires `POST` confirmation (preventing email link scanners from auto-consuming tokens) and sets an `HttpOnly; Secure; SameSite=Lax` `wb_session` cookie (never placing session tokens in URL fragments).
 - Dashboard WebSockets use 30-second single-purpose `stream` tickets rather than long-lived user JWTs in query strings.
 - Device JWTs rotate cleanly via `POST /v1/networks/:networkId/devices/refresh`, and `NetworkDO` enforces 180-day node key expiry alarms.
 - Suspended accounts (`subscriptions.status = 'suspended'`) are rejected across REST, WebSocket, TURN credential, and Wirebeam AI endpoints.

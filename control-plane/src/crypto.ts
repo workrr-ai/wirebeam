@@ -120,7 +120,8 @@ export async function verifyJwt<T extends { exp?: number; iss?: string; aud?: st
     if (header.alg !== "HS256") return null;
 
     let candidates = secrets;
-    if (typeof header.kid === "string" && header.kid.length > 0) {
+    if (header.kid !== undefined) {
+      if (typeof header.kid !== "string" || header.kid.length === 0) return null;
       const matched: string[] = [];
       for (const s of secrets) {
         if ((await computeKeyId(s)) === header.kid) matched.push(s);

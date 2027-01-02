@@ -185,80 +185,101 @@ pub fn spawn_attest_dispatcher(
     (pending, dispatcher)
 }
 
-/// Extracts scheme + host (+ optional port) from a URL string, lowercased.
+fn parse_origin_url(raw: &str, require_origin_only: bool) -> Option<reqwest::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || has_ascii_control(trimmed)
+        || trimmed.bytes().any(|b| b.is_ascii_whitespace())
+        || trimmed.contains('@')
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    if parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    if require_origin_only
+        && ((parsed.path() != "/" && !parsed.path().is_empty())
+            || parsed.query().is_some()
+            || parsed.fragment().is_some())
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
+/// Extracts canonical scheme + host (+ non-default port) from a URL string, lowercased.
 pub fn extract_origin(url: &str) -> Option<String> {
-    let trimmed = url.trim().trim_end_matches('/');
-    let scheme_end = trimmed.find("://")?;
-    let scheme = trimmed[..scheme_end].to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    let rest = &trimmed[scheme_end + 3..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = rest[..authority_end].to_ascii_lowercase();
-    if authority.is_empty() {
-        return None;
-    }
-    Some(format!("{scheme}://{authority}"))
-}
-
-fn is_loopback_origin(origin: &str) -> bool {
-    let host_part = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-        .unwrap_or("");
-    let host = if let Some(rest) = host_part.strip_prefix('[') {
-        rest.find(']').map(|i| &rest[..i]).unwrap_or(rest)
-    } else {
-        host_part.split(':').next().unwrap_or(host_part)
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
-}
-
-fn extract_host_lower(origin: &str) -> Option<String> {
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))?;
-    let host = if let Some(bracket) = rest.strip_prefix('[') {
-        bracket.find(']').map(|i| &bracket[..i]).unwrap_or(bracket)
-    } else {
-        rest.split(':').next().unwrap_or(rest)
-    };
-    if host.is_empty() {
+    let parsed = parse_origin_url(url, false)?;
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" {
         None
     } else {
-        Some(host.to_ascii_lowercase())
+        Some(origin)
     }
 }
 
-fn is_wirebeam_sibling_https(a_origin: &str, b_origin: &str) -> bool {
-    if !a_origin.starts_with("https://") || !b_origin.starts_with("https://") {
+/// Strictly validates an HTTP `Origin` header value (no control chars, whitespace, userinfo,
+/// query, fragment, or non-root path) and returns its canonical serialized origin.
+fn extract_strict_origin_header(origin: &str) -> Option<String> {
+    let parsed = parse_origin_url(origin, true)?;
+    let serialized = parsed.origin().ascii_serialization();
+    if serialized == "null" {
+        None
+    } else {
+        Some(serialized)
+    }
+}
+
+fn is_loopback_origin(url: &reqwest::Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    )
+}
+
+fn is_wirebeam_sibling_https(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    if a.scheme() != "https" || b.scheme() != "https" {
         return false;
     }
-    let (Some(a_host), Some(b_host)) = (extract_host_lower(a_origin), extract_host_lower(b_origin)) else {
+    if a.port_or_known_default() != Some(443) || b.port_or_known_default() != Some(443) {
+        return false;
+    }
+    let (Some(a_host), Some(b_host)) = (a.host_str(), b.host_str()) else {
         return false;
     };
     let is_wb = |h: &str| matches!(h, "wirebeam.io" | "app.wirebeam.io" | "api.wirebeam.io" | "www.wirebeam.io");
-    is_wb(&a_host) && is_wb(&b_host)
+    is_wb(a_host) && is_wb(b_host)
 }
 
 /// Strict Origin allowlist: exact match against the configured control-plane origin,
-/// sibling HTTPS Wirebeam origins (e.g. api.wirebeam.io <-> app.wirebeam.io),
+/// sibling HTTPS Wirebeam origins (e.g. api.wirebeam.io <-> app.wirebeam.io on port 443),
 /// plus loopback origins only when the control plane itself runs on loopback (local dev).
 pub fn is_allowed_origin(origin: &str, control_plane_url: &str) -> bool {
-    let Some(req_origin) = extract_origin(origin) else {
+    let Some(req_url) = parse_origin_url(origin, true) else {
         return false;
     };
-    let Some(cp_origin) = extract_origin(control_plane_url) else {
+    let Some(cp_url) = parse_origin_url(control_plane_url, false) else {
         return false;
     };
+    let req_origin = req_url.origin().ascii_serialization();
+    let cp_origin = cp_url.origin().ascii_serialization();
+    if req_origin == "null" || cp_origin == "null" {
+        return false;
+    }
     if req_origin == cp_origin {
         return true;
     }
-    if is_wirebeam_sibling_https(&req_origin, &cp_origin) {
+    if is_wirebeam_sibling_https(&req_url, &cp_url) {
         return true;
     }
-    is_loopback_origin(&cp_origin) && is_loopback_origin(&req_origin)
+    is_loopback_origin(&cp_url) && is_loopback_origin(&req_url)
 }
 
 pub fn resolve_attest_bind_addr() -> String {
@@ -465,7 +486,8 @@ async fn handle_connection_with_peer(
     };
 
     let head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = head.lines();
+    let head_trimmed = head.strip_suffix("\r\n\r\n").unwrap_or(&head);
+    let mut lines = head_trimmed.split("\r\n");
     let request_line = lines.next().unwrap_or("");
     let mut req_parts = request_line.split_whitespace();
     let method = req_parts.next().unwrap_or("");
@@ -543,7 +565,10 @@ async fn handle_connection_with_peer(
     if !is_allowed_origin(req_origin, &control_plane_url) {
         return send_json(&mut stream, 403, "Forbidden", None, r#"{"error":"origin_not_allowed"}"#).await;
     }
-    let cors_origin = extract_origin(req_origin);
+    let Some(cors_origin_val) = extract_strict_origin_header(req_origin) else {
+        return send_json(&mut stream, 403, "Forbidden", None, r#"{"error":"origin_not_allowed"}"#).await;
+    };
+    let cors_origin = Some(cors_origin_val);
 
     if method.eq_ignore_ascii_case("OPTIONS") {
         let origin_hdr = cors_origin.as_deref().unwrap_or("");
@@ -688,6 +713,14 @@ mod tests {
         assert!(!is_allowed_origin("https://wirebeam.io.evil.com", "https://wirebeam.io"));
         assert!(!is_allowed_origin("http://localhost:8787", "https://wirebeam.io"));
         assert!(!is_allowed_origin("null", "https://wirebeam.io"));
+        assert!(!is_allowed_origin("https://wirebeam.io:\rX-Injected: 1", "https://api.wirebeam.io"));
+        assert!(!is_allowed_origin("https://wirebeam.io\nX-Injected: 1", "https://api.wirebeam.io"));
+        assert!(!is_allowed_origin("https://wirebeam.io@evil.com", "https://api.wirebeam.io"));
+        assert!(!is_allowed_origin("https://wirebeam.io:abc", "https://api.wirebeam.io"));
+        assert!(!is_allowed_origin("https://app.wirebeam.io:8443", "https://api.wirebeam.io"));
+        assert!(!is_allowed_origin("https://app.wirebeam.io/extra", "https://api.wirebeam.io"));
+        assert!(!is_allowed_origin("https://app.wirebeam.io?x=1", "https://api.wirebeam.io"));
+        assert!(is_allowed_origin("https://app.wirebeam.io:443", "https://api.wirebeam.io"));
     }
 
     #[test]
@@ -808,6 +841,16 @@ mod tests {
         let resp = send_raw_attest_request(new_attest_hub(), loopback, &disc_req).await;
         assert!(resp.starts_with("HTTP/1.1 503 Service Unavailable"));
         assert!(resp.contains("vpn_disconnected"));
+
+        // Bare CR and userinfo in Origin rejected with 403 without echoing injected header.
+        let bare_cr_origin = "OPTIONS /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://wirebeam.io:\rX-Injected: 1\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, bare_cr_origin).await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(!resp.contains("X-Injected"));
+
+        let userinfo_origin = "OPTIONS /attest HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://wirebeam.io@evil.com\r\n\r\n";
+        let resp = send_raw_attest_request(new_attest_hub(), loopback, userinfo_origin).await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
     }
 
     #[tokio::test]

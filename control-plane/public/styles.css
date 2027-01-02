@@ -1238,6 +1238,7 @@ table.vs-table { width: 100%; border-collapse: collapse; }
   width: min(440px, 92vw);
   box-shadow: var(--shadow-lg);
 }
+.modal.modal-sm { width: min(400px, 92vw); }
 .modal.modal-md { width: min(560px, 94vw); }
 .modal[open] { animation: modal-in 0.16s ease-out; }
 .modal::backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(4px); }
@@ -1659,7 +1660,7 @@ table.vs-table { width: 100%; border-collapse: collapse; }
   .shell { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
   .main { padding: 0 16px 40px; }
-  .topbar { padding: 12px 16px; margin: 0 -16px 16px; }
+  .topbar { padding: 8px 16px; margin: 0 -16px 14px; }
   .form-grid-3, .form-grid-2, .invite-grid, .key-grid, .steps-grid, .kpi-grid, .meter-meta-row, .pro-feature-list { grid-template-columns: 1fr; }
   .kpi-card { border-right: none; border-bottom: 1px solid var(--border); }
   .kpi-card:last-child { border-bottom: none; }
@@ -2683,7 +2684,7 @@ table.vs-table { width: 100%; border-collapse: collapse; }
   gap: 6px;
   padding: 5px 10px;
   margin-bottom: 8px;
-  background: var(--surface-alt, rgba(15, 23, 42, 0.03));
+  background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -2700,8 +2701,8 @@ table.vs-table { width: 100%; border-collapse: collapse; }
   cursor: pointer;
 }
 .version-pill:hover {
-  border-color: var(--primary, #2563eb);
-  color: var(--primary, #2563eb);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .bulk-action-bar {
   display: flex;
@@ -2767,12 +2768,12 @@ tr.row-selected td {
   transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
 .wb-tag-pill:hover {
-  border-color: var(--primary, #2563eb);
+  border-color: var(--accent);
 }
 .wb-tag-pill.selected {
-  border-color: var(--primary, #2563eb);
+  border-color: var(--accent);
   background: rgba(37, 99, 235, 0.14);
-  color: var(--primary, #3b82f6);
+  color: var(--accent);
   font-weight: 600;
 }
 .wb-tag-add-row {

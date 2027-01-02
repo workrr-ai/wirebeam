@@ -35,7 +35,26 @@ pub(crate) struct NetworkSlot {
     handle: JoinHandle<()>,
 }
 
-pub(crate) type NetworkManager = Arc<Mutex<HashMap<String, NetworkSlot>>>;
+pub(crate) struct NetworkManagerState {
+    slots: HashMap<String, NetworkSlot>,
+    epoch: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct NetworkManager(Arc<Mutex<NetworkManagerState>>);
+
+impl NetworkManager {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Mutex::new(NetworkManagerState {
+            slots: HashMap::new(),
+            epoch: 0,
+        })))
+    }
+
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, NetworkManagerState> {
+        self.0.lock().await
+    }
+}
 
 const SLOT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -80,7 +99,7 @@ fn pick_iface_hint(slots: &HashMap<String, NetworkSlot>) -> Option<String> {
 async fn sync_dns_states(manager: &NetworkManager, dns_states: &DnsStates) {
     let arcs: Vec<Arc<RwLock<MeshState>>> = {
         let guard = manager.lock().await;
-        guard.values().map(|s| Arc::clone(&s.state)).collect()
+        guard.slots.values().map(|s| Arc::clone(&s.state)).collect()
     };
     *dns_states.write().await = arcs;
 }
@@ -96,7 +115,8 @@ async fn graceful_stop_slot(mut slot: NetworkSlot) {
     }
 }
 
-async fn spawn_network_slot(
+#[allow(clippy::too_many_arguments)]
+async fn spawn_network_slot_with_epoch(
     cfg: DeviceConfig,
     manager: &NetworkManager,
     dns_states: &DnsStates,
@@ -104,21 +124,33 @@ async fn spawn_network_slot(
     moved_tx: mpsc::Sender<(String, NodeMovedPayload)>,
     dns_addr: String,
     dry_run: bool,
-) {
+    expected_epoch: Option<u64>,
+) -> bool {
     let network_id = cfg.network_id.clone();
     let state = Arc::new(RwLock::new(make_initial_mesh_state(&cfg)));
     let device_token = Arc::new(RwLock::new(cfg.device_token.clone()));
 
-    let prev_slot = {
+    let (start_epoch, prev_slot) = {
         let mut guard = manager.lock().await;
-        guard.remove(&network_id)
+        if let Some(exp) = expected_epoch {
+            if guard.epoch != exp {
+                return false;
+            }
+        }
+        let epoch = expected_epoch.unwrap_or(guard.epoch);
+        let prev = guard.slots.remove(&network_id);
+        (epoch, prev)
     };
     if let Some(prev) = prev_slot {
         graceful_stop_slot(prev).await;
     }
 
     let mut guard = manager.lock().await;
-    let iface_hint = pick_iface_hint(&guard);
+    // If stop_all_slots ran while we were stopping `prev`, do not resurrect a live slot.
+    if guard.epoch != start_epoch {
+        return false;
+    }
+    let iface_hint = pick_iface_hint(&guard.slots);
     let eng_state = Arc::clone(&state);
     let eng_tok = Arc::clone(&device_token);
     let eng_cfg = cfg.clone();
@@ -148,7 +180,7 @@ async fn spawn_network_slot(
             eprintln!("Mesh engine error: {e}");
         }
     });
-    guard.insert(
+    guard.slots.insert(
         network_id,
         NetworkSlot {
             cfg,
@@ -161,6 +193,29 @@ async fn spawn_network_slot(
     );
     drop(guard);
     sync_dns_states(manager, dns_states).await;
+    true
+}
+
+async fn spawn_network_slot(
+    cfg: DeviceConfig,
+    manager: &NetworkManager,
+    dns_states: &DnsStates,
+    attest_hub: attest::AttestHub,
+    moved_tx: mpsc::Sender<(String, NodeMovedPayload)>,
+    dns_addr: String,
+    dry_run: bool,
+) -> bool {
+    spawn_network_slot_with_epoch(
+        cfg,
+        manager,
+        dns_states,
+        attest_hub,
+        moved_tx,
+        dns_addr,
+        dry_run,
+        None,
+    )
+    .await
 }
 
 async fn stop_network_slot(
@@ -170,7 +225,7 @@ async fn stop_network_slot(
 ) -> bool {
     let removed = {
         let mut guard = manager.lock().await;
-        guard.remove(network_id)
+        guard.slots.remove(network_id)
     };
     if let Some(slot) = removed {
         graceful_stop_slot(slot).await;
@@ -188,7 +243,8 @@ pub(crate) async fn stop_all_slots(
 ) {
     let drained: Vec<NetworkSlot> = {
         let mut guard = manager.lock().await;
-        guard.drain().map(|(_, v)| v).collect()
+        guard.epoch = guard.epoch.wrapping_add(1);
+        guard.slots.drain().map(|(_, v)| v).collect()
     };
     for slot in &drained {
         let _ = slot.shutdown_tx.send(true);
@@ -213,6 +269,7 @@ async fn collect_network_statuses(manager: &NetworkManager) -> (Vec<NetworkStatu
     let active_entries: Vec<ActiveSlotSummary> = {
         let guard = manager.lock().await;
         guard
+            .slots
             .values()
             .map(|s| {
                 (
@@ -413,8 +470,9 @@ where
                         networks: vec![],
                     }
                 } else {
+                    let up_epoch = manager.lock().await.epoch;
                     for cfg in enabled {
-                        spawn_network_slot(
+                        if !spawn_network_slot_with_epoch(
                             cfg,
                             manager,
                             dns_states,
@@ -422,8 +480,12 @@ where
                             moved_tx.clone(),
                             dns_addr.clone(),
                             dry_run,
+                            Some(up_epoch),
                         )
-                        .await;
+                        .await
+                        {
+                            break;
+                        }
                     }
                     let (networks, primary) = collect_network_statuses(manager).await;
                     IpcResponse {
@@ -445,19 +507,21 @@ where
                 } else {
                     let profile_opt = {
                         let _cfg_guard = config_lock.lock().await;
+                        let multi_path = MultiNetworkConfig::default_path();
+                        let legacy_path = DeviceConfig::default_path();
                         let nid = network_id.clone();
                         tokio::task::spawn_blocking(move || {
-                            let mut multi = MultiNetworkConfig::load_default();
-                            let found = multi
-                                .networks
-                                .iter()
-                                .find(|p| p.config.network_id == nid)
-                                .map(|p| p.config.clone());
-                            if found.is_some() {
-                                multi.set_enabled(&nid, true);
-                                let _ = multi.save(&MultiNetworkConfig::default_path());
-                            }
-                            found
+                            MultiNetworkConfig::update_locked(&multi_path, &legacy_path, |multi| {
+                                let found = multi
+                                    .networks
+                                    .iter()
+                                    .find(|p| p.config.network_id == nid)
+                                    .map(|p| p.config.clone());
+                                let changed = found.is_some() && multi.set_enabled(&nid, true);
+                                (found, changed)
+                            })
+                            .ok()
+                            .flatten()
                         })
                         .await
                         .ok()
@@ -502,11 +566,18 @@ where
                 } else {
                     {
                         let _cfg_guard = config_lock.lock().await;
+                        let multi_path = MultiNetworkConfig::default_path();
+                        let legacy_path = DeviceConfig::default_path();
                         let nid = network_id.clone();
                         let _ = tokio::task::spawn_blocking(move || {
-                            let mut multi = MultiNetworkConfig::load_default();
-                            multi.set_enabled(&nid, false);
-                            let _ = multi.save(&MultiNetworkConfig::default_path());
+                            let _ = MultiNetworkConfig::update_locked(
+                                &multi_path,
+                                &legacy_path,
+                                |multi| {
+                                    let changed = multi.set_enabled(&nid, false);
+                                    ((), changed)
+                                },
+                            );
                         })
                         .await;
                     }
@@ -651,6 +722,7 @@ where
 
 async fn run_device_token_refresher(manager: NetworkManager, config_lock: ConfigLock) {
     let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .build()
@@ -714,33 +786,32 @@ async fn run_device_token_refresher(manager: NetworkManager, config_lock: Config
 
         if !rotated.is_empty() {
             for (net_id, _, new_tok) in &rotated {
-                if let Some(slot) = manager.lock().await.get(net_id) {
+                if let Some(slot) = manager.lock().await.slots.get(net_id) {
                     *slot.device_token.write().await = new_tok.clone();
                 }
             }
             let _guard = config_lock.lock().await;
             let _ = tokio::task::spawn_blocking(move || {
-                let mut multi = MultiNetworkConfig::load_or_migrate(&multi_path, &legacy_path);
-                let mut changed = false;
-                for (net_id, old_tok, new_tok) in rotated {
-                    if let Some(p) = multi
-                        .networks
-                        .iter_mut()
-                        .find(|p| p.config.network_id == net_id && p.config.device_token == old_tok)
-                    {
-                        p.config.device_token = new_tok.clone();
-                        changed = true;
-                        if let Ok(mut legacy) = DeviceConfig::load(&legacy_path) {
-                            if legacy.network_id == net_id && legacy.device_token == old_tok {
-                                legacy.device_token = new_tok;
-                                let _ = legacy.save(&legacy_path);
+                let _ = MultiNetworkConfig::update_locked(&multi_path, &legacy_path, |multi| {
+                    let mut changed = false;
+                    for (net_id, old_tok, new_tok) in rotated {
+                        if let Some(p) = multi
+                            .networks
+                            .iter_mut()
+                            .find(|p| p.config.network_id == net_id && p.config.device_token == old_tok)
+                        {
+                            p.config.device_token = new_tok.clone();
+                            changed = true;
+                            if let Ok(mut legacy) = DeviceConfig::load(&legacy_path) {
+                                if legacy.network_id == net_id && legacy.device_token == old_tok {
+                                    legacy.device_token = new_tok;
+                                    let _ = legacy.save(&legacy_path);
+                                }
                             }
                         }
                     }
-                }
-                if changed {
-                    let _ = multi.save(&multi_path);
-                }
+                    ((), changed)
+                });
             })
             .await;
         }
@@ -817,19 +888,12 @@ fn bind_restricted_unix_listener(
     owner: Option<(u32, u32)>,
 ) -> std::io::Result<tokio::net::UnixListener> {
     use std::os::unix::fs::PermissionsExt;
-    extern "C" {
-        fn umask(mask: u32) -> u32;
-    }
     let sock_file = std::path::Path::new(sock_path);
     safe_remove_stale_socket(sock_file)?;
-    // Apply restrictive umask around bind so the socket is never world-accessible even briefly.
-    let prev_mask = unsafe { umask(0o177) };
-    let bind_res = tokio::net::UnixListener::bind(sock_path);
-    unsafe {
-        umask(prev_mask);
-    }
-    let listener = bind_res?;
-    let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600));
+    // Avoid mutating process-wide umask in a multithreaded Tokio process; parent dir permissions
+    // (0o700 for user dirs), immediate chmod 0o600, and peer_cred() checks enforce isolation.
+    let listener = tokio::net::UnixListener::bind(sock_path)?;
+    std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600))?;
     if let Some((uid, gid)) = owner {
         if ipc::current_euid() == 0 && uid != 0 {
             let _ = std::os::unix::fs::chown(sock_path, Some(uid), Some(gid));
@@ -856,145 +920,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cfg_path = DeviceConfig::default_path();
     let multi = MultiNetworkConfig::load_default();
-    let manager: NetworkManager = Arc::new(Mutex::new(HashMap::new()));
+    let manager = NetworkManager::new();
     let dns_states: DnsStates = Arc::new(RwLock::new(Vec::new()));
     let config_lock: ConfigLock = Arc::new(Mutex::new(()));
     let attest_hub = attest::new_attest_hub();
     let (moved_tx, mut moved_rx) = mpsc::channel::<(String, NodeMovedPayload)>(16);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    // Handle live node.moved events by swapping only that network slot.
-    let mv_manager = Arc::clone(&manager);
-    let mv_dns_states = Arc::clone(&dns_states);
-    let mv_attest_hub = Arc::clone(&attest_hub);
-    let mv_tx_loop = moved_tx.clone();
-    let mv_dns_addr = dns_addr.clone();
-    tokio::spawn(async move {
-        while let Some((old_net_id, moved)) = moved_rx.recv().await {
-            if !validate_network_id(&moved.target_network_id) {
-                eprintln!(
-                    "Ignoring node.moved with invalid target_network_id: {}",
-                    moved.target_network_id
-                );
-                continue;
-            }
-            let prev_slot = {
-                let mut guard = mv_manager.lock().await;
-                guard.remove(&old_net_id)
-            };
-            let base_cfg = if let Some(slot) = prev_slot {
-                let cfg = slot.cfg.clone();
-                graceful_stop_slot(slot).await;
-                cfg
-            } else {
-                continue;
-            };
-            let new_cfg = DeviceConfig {
-                control_url: base_cfg.control_url,
-                network_id: moved.target_network_id.clone(),
-                network_name: moved.target_network_name,
-                cidr_prefix: if moved.cidr_prefix.is_empty() {
-                    None
-                } else {
-                    Some(moved.cidr_prefix)
-                },
-                node_id: moved.node_id,
-                node_name: moved.node_name,
-                dns_suffix: moved.dns_suffix,
-                ipv4_cidr: moved.ipv4_cidr,
-                device_token: moved.device_token,
-                public_key: base_cfg.public_key,
-                private_key_path: base_cfg.private_key_path,
-            };
-            println!(
-                "Node moved live: {} -> {} ({})",
-                old_net_id, new_cfg.network_id, new_cfg.ipv4_cidr
-            );
-            spawn_network_slot(
-                new_cfg,
-                &mv_manager,
-                &mv_dns_states,
-                Arc::clone(&mv_attest_hub),
-                mv_tx_loop.clone(),
-                mv_dns_addr.clone(),
-                dry_run,
-            )
-            .await;
-        }
-    });
-
-    // Launch local RFC 1035 multi-network BeamDNS responder.
-    let srv_dns_states = Arc::clone(&dns_states);
-    let dns_bind = dns_addr.clone();
-    tokio::spawn(async move {
-        if let Err(e) = dns::run_multi_dns_server(&dns_bind, srv_dns_states).await {
-            eprintln!("DNS responder stopped: {e}");
-        }
-    });
-
-    let control_url = multi
-        .networks
-        .first()
-        .map(|p| p.config.control_url.clone())
-        .filter(|u| !u.is_empty())
-        .or_else(|| {
-            if multi.control_url.is_empty() {
-                None
-            } else {
-                Some(multi.control_url.clone())
-            }
-        })
-        .unwrap_or_else(|| wirebeam_core::DEFAULT_CONTROL_URL.to_string());
-
-    tokio::spawn(attest::run_attest_server(
-        Arc::clone(&attest_hub),
-        control_url.clone(),
-    ));
-
-    if updater::should_auto_update_enabled() {
-        tokio::spawn(updater::run_auto_updater(
-            control_url,
-            Arc::clone(&manager),
-            Arc::clone(&dns_states),
-            Arc::clone(&attest_hub),
-        ));
-    }
-
-    tokio::spawn(run_device_token_refresher(
-        Arc::clone(&manager),
-        Arc::clone(&config_lock),
-    ));
-
-    let enabled_profiles: Vec<DeviceConfig> = multi
-        .networks
-        .into_iter()
-        .filter(|p| p.enabled)
-        .map(|p| p.config)
-        .collect();
-    if !enabled_profiles.is_empty() {
-        for cfg in enabled_profiles {
-            spawn_network_slot(
-                cfg,
-                &manager,
-                &dns_states,
-                Arc::clone(&attest_hub),
-                moved_tx.clone(),
-                dns_addr.clone(),
-                dry_run,
-            )
-            .await;
-        }
-    } else {
-        println!(
-            "No device config found at {} — run `wirebeam up` to connect.",
-            cfg_path.display()
-        );
-    }
-
-    let ipc_sem = Arc::new(Semaphore::new(ipc::MAX_CONCURRENT_IPC_CONNS));
-
+    // Bind the IPC socket BEFORE spawning background tasks.
     #[cfg(unix)]
-    {
+    let (unix_listener, unix_euid, unix_cfg_owner_uid) = {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let euid = ipc::current_euid();
         // Probe config directory owner ONCE at startup via symlink_metadata; never lazily adopt
@@ -1044,10 +979,153 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-
         let listener = bind_restricted_unix_listener(&sock_path, cfg_owner)?;
+        (listener, euid, cfg_owner_uid)
+    };
+
+    // Handle live node.moved events by swapping only that network slot.
+    let mv_manager = manager.clone();
+    let mv_dns_states = Arc::clone(&dns_states);
+    let mv_attest_hub = Arc::clone(&attest_hub);
+    let mv_tx_loop = moved_tx.clone();
+    let mv_dns_addr = dns_addr.clone();
+    tokio::spawn(async move {
+        while let Some((old_net_id, moved)) = moved_rx.recv().await {
+            if !validate_network_id(&moved.target_network_id) {
+                eprintln!(
+                    "Ignoring node.moved with invalid target_network_id: {}",
+                    moved.target_network_id
+                );
+                continue;
+            }
+            let (move_epoch, prev_slot) = {
+                let mut guard = mv_manager.lock().await;
+                (guard.epoch, guard.slots.remove(&old_net_id))
+            };
+            let base_cfg = if let Some(slot) = prev_slot {
+                let cfg = slot.cfg.clone();
+                graceful_stop_slot(slot).await;
+                cfg
+            } else {
+                continue;
+            };
+            let new_cfg = DeviceConfig {
+                control_url: base_cfg.control_url,
+                network_id: moved.target_network_id.clone(),
+                network_name: moved.target_network_name,
+                cidr_prefix: if moved.cidr_prefix.is_empty() {
+                    None
+                } else {
+                    Some(moved.cidr_prefix)
+                },
+                node_id: moved.node_id,
+                node_name: moved.node_name,
+                dns_suffix: moved.dns_suffix,
+                ipv4_cidr: moved.ipv4_cidr,
+                device_token: moved.device_token,
+                public_key: base_cfg.public_key,
+                private_key_path: base_cfg.private_key_path,
+            };
+            println!(
+                "Node moved live: {} -> {} ({})",
+                old_net_id, new_cfg.network_id, new_cfg.ipv4_cidr
+            );
+            let _ = spawn_network_slot_with_epoch(
+                new_cfg,
+                &mv_manager,
+                &mv_dns_states,
+                Arc::clone(&mv_attest_hub),
+                mv_tx_loop.clone(),
+                mv_dns_addr.clone(),
+                dry_run,
+                Some(move_epoch),
+            )
+            .await;
+        }
+    });
+
+    // Launch local RFC 1035 multi-network BeamDNS responder.
+    let srv_dns_states = Arc::clone(&dns_states);
+    let dns_bind = dns_addr.clone();
+    tokio::spawn(async move {
+        if let Err(e) = dns::run_multi_dns_server(&dns_bind, srv_dns_states).await {
+            eprintln!("DNS responder stopped: {e}");
+        }
+    });
+
+    let control_url = multi
+        .networks
+        .first()
+        .map(|p| p.config.control_url.clone())
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            if multi.control_url.is_empty() {
+                None
+            } else {
+                Some(multi.control_url.clone())
+            }
+        })
+        .unwrap_or_else(|| wirebeam_core::DEFAULT_CONTROL_URL.to_string());
+
+    tokio::spawn(attest::run_attest_server(
+        Arc::clone(&attest_hub),
+        control_url.clone(),
+    ));
+
+    if updater::should_auto_update_enabled() {
+        tokio::spawn(updater::run_auto_updater(
+            control_url,
+            manager.clone(),
+            Arc::clone(&dns_states),
+            Arc::clone(&attest_hub),
+        ));
+    }
+
+    tokio::spawn(run_device_token_refresher(
+        manager.clone(),
+        Arc::clone(&config_lock),
+    ));
+
+    let enabled_profiles: Vec<DeviceConfig> = multi
+        .networks
+        .into_iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.config)
+        .collect();
+    if !enabled_profiles.is_empty() {
+        let start_epoch = manager.lock().await.epoch;
+        for cfg in enabled_profiles {
+            if !spawn_network_slot_with_epoch(
+                cfg,
+                &manager,
+                &dns_states,
+                Arc::clone(&attest_hub),
+                moved_tx.clone(),
+                dns_addr.clone(),
+                dry_run,
+                Some(start_epoch),
+            )
+            .await
+            {
+                break;
+            }
+        }
+    } else {
+        println!(
+            "No device config found at {} — run `wirebeam up` to connect.",
+            cfg_path.display()
+        );
+    }
+
+    let ipc_sem = Arc::new(Semaphore::new(ipc::MAX_CONCURRENT_IPC_CONNS));
+
+    #[cfg(unix)]
+    {
+        let euid = unix_euid;
+        let cfg_owner_uid = unix_cfg_owner_uid;
+        let listener = unix_listener;
         let ipc_ctx = Arc::new(IpcContext {
-            manager: Arc::clone(&manager),
+            manager: manager.clone(),
             dns_states: Arc::clone(&dns_states),
             attest_hub: Arc::clone(&attest_hub),
             config_lock: Arc::clone(&config_lock),
@@ -1109,7 +1187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ipc_addr = std::env::var("WIREBEAM_IPC_ADDR").unwrap_or_else(|_| "127.0.0.1:41821".into());
         let listener = tokio::net::TcpListener::bind(&ipc_addr).await?;
         let ipc_ctx = Arc::new(IpcContext {
-            manager: Arc::clone(&manager),
+            manager: manager.clone(),
             dns_states: Arc::clone(&dns_states),
             attest_hub: Arc::clone(&attest_hub),
             config_lock: Arc::clone(&config_lock),
@@ -1172,7 +1250,7 @@ mod tests {
 
     #[tokio::test]
     async fn handle_ipc_stream_enforces_auth_and_serves_status_and_resolve() {
-        let manager: NetworkManager = Arc::new(Mutex::new(HashMap::new()));
+        let manager = NetworkManager::new();
         let state = Arc::new(RwLock::new(MeshState {
             self_name: "mac".into(),
             self_ipv4: "10.13.0.2/32".into(),
@@ -1238,5 +1316,63 @@ mod tests {
         assert!(err_line.contains("\"ok\":false"));
         assert!(err_line.contains("invalid ipc request"));
         task2.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_all_slots_prevents_spawn_network_slot_resurrection() {
+        let manager = NetworkManager::new();
+        let dns_states: DnsStates = Arc::new(RwLock::new(Vec::new()));
+        let attest_hub = attest::new_attest_hub();
+        let (moved_tx, _moved_rx) = mpsc::channel(4);
+
+        let cfg = DeviceConfig {
+            control_url: "https://app.wirebeam.io".into(),
+            network_id: "net_race".into(),
+            network_name: "race".into(),
+            cidr_prefix: Some("10.13.0.0/24".into()),
+            node_id: "n1".into(),
+            node_name: "mac".into(),
+            dns_suffix: "race.wirebeam.io".into(),
+            ipv4_cidr: "10.13.0.2/32".into(),
+            device_token: "tok".into(),
+            public_key: "pub".into(),
+            private_key_path: "/nonexistent/key".into(),
+        };
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (stopping_tx, stopping_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = shutdown_rx.changed().await;
+            let _ = stopping_tx.send(());
+            let _ = release_rx.await;
+        });
+        manager.lock().await.slots.insert(
+            cfg.network_id.clone(),
+            NetworkSlot {
+                cfg: cfg.clone(),
+                state: Arc::new(RwLock::new(make_initial_mesh_state(&cfg))),
+                device_token: Arc::new(RwLock::new("tok".into())),
+                iface_hint: None,
+                shutdown_tx,
+                handle,
+            },
+        );
+
+        let m_spawn = manager.clone();
+        let d_spawn = Arc::clone(&dns_states);
+        let a_spawn = Arc::clone(&attest_hub);
+        let spawn_task = tokio::spawn(async move {
+            spawn_network_slot(cfg, &m_spawn, &d_spawn, a_spawn, moved_tx, "127.0.0.1:0".into(), true).await
+        });
+
+        // Wait until spawn_network_slot has removed prev_slot and is awaiting graceful_stop_slot.
+        stopping_rx.await.unwrap();
+        // Run stop_all_slots during the stop gap, then allow prev_slot to finish stopping.
+        stop_all_slots(&manager, &dns_states, &attest_hub).await;
+        let _ = release_tx.send(());
+
+        let inserted = spawn_task.await.unwrap();
+        assert!(!inserted, "spawn_network_slot must abort after stop_all_slots");
+        assert!(manager.lock().await.slots.is_empty());
     }
 }

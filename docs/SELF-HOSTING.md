@@ -315,7 +315,7 @@ Wirebeam's open-source release pipeline (`.github/workflows/release.yml`) suppor
    gh secret set WIREBEAM_RELEASE_PUBKEY --body "$(cat /tmp/wb-release-ed25519.pub)"
    rm -f /tmp/wb-release-ed25519.pem /tmp/wb-release-ed25519.pub
    ```
-3. Tag a release (e.g. `git tag v0.2.12 && git push origin v0.2.12`)—all 5 targets and `latest.json` are signed and built with your pinned key automatically.
+3. Tag a release (e.g. `git tag v0.3.0 && git push origin v0.3.0`)—all 5 targets and `latest.json` are signed and built with your pinned key automatically.
 
 ### Runtime Environment Overrides
 | Variable | Purpose |

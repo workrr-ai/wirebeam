@@ -104,10 +104,10 @@ Generate a Setup Key (`wb_join_...`) in your Wirebeam dashboard (Hosted Free or 
 
 ```sh
 # macOS / Linux (install + join)
-curl -fsSL https://wirebeam.io/install.sh | sh -s -- <wb_join_...>
+curl --proto '=https' --tlsv1.2 -fsSL https://wirebeam.io/install.sh | WIREBEAM_AUTH_KEY=<wb_join_...> sh
 
 # Or on any OS where Wirebeam is already installed
-wirebeam up --key <wb_join_...>
+printf '%s\n' "<wb_join_...>" | wirebeam up --key-stdin
 ```
 
 ---
@@ -178,7 +178,7 @@ When UDP is blocked by CGNAT or a corporate firewall, Wirebeam automatically fal
 
 ### Mobile (iOS & Android)
 
-Wirebeam includes native **iOS** (`mobile/ios/` SwiftUI + `NEPacketTunnelProvider`) and **Android** (`mobile/android/` Kotlin Jetpack Compose + `VpnService`) clients backed by the shared Rust C-ABI bridge ([`client/crates/wirebeam-ffi`](client/crates/wirebeam-ffi)). Cloud releases publish [`Wirebeam-android.apk`](https://wirebeam.io/releases/Wirebeam-android.apk) *(unsigned preview APK — enable sideloading or build signed from source)* and [`WirebeamFFI-ios.xcframework.zip`](https://wirebeam.io/releases/WirebeamFFI-ios.xcframework.zip). See **[`docs/MOBILE.md`](docs/MOBILE.md)** and **[`packaging/README.md`](packaging/README.md)** for build scripts and store packaging steps.
+Wirebeam includes native **iOS** (`mobile/ios/` SwiftUI + `NEPacketTunnelProvider`) and **Android** (`mobile/android/` Kotlin Jetpack Compose + `VpnService`) clients backed by the shared Rust C-ABI bridge ([`client/crates/wirebeam-ffi`](client/crates/wirebeam-ffi)). Cloud releases publish signed [`Wirebeam-android.apk`](https://wirebeam.io/releases/Wirebeam-android.apk) and [`WirebeamFFI-ios.xcframework.zip`](https://wirebeam.io/releases/WirebeamFFI-ios.xcframework.zip). See **[`docs/MOBILE.md`](docs/MOBILE.md)** and **[`packaging/README.md`](packaging/README.md)** for build scripts and store packaging steps.
 
 ---
 
@@ -203,7 +203,7 @@ Route all internet traffic or **only specific destination CIDRs** (e.g. partner 
 
 ```sh
 # 1-line Linux exit node deploy (persists ip_forward=1, installs iptables, joins mesh)
-curl -fsSL https://wirebeam.io/exit.sh | sudo sh -s -- <wb_join_...>
+curl --proto '=https' --tlsv1.2 -fsSL https://wirebeam.io/exit.sh | WIREBEAM_AUTH_KEY=<wb_join_...> sudo --preserve-env=WIREBEAM_AUTH_KEY sh
 
 # Route all traffic through an approved exit node (or restore direct routing)
 wirebeam exit-node us-east-egress

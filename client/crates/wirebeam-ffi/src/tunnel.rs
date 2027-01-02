@@ -466,7 +466,7 @@ fn should_accept_inbound_mobile(
         default_action,
     ) == RuleAction::Allow;
     if allowed {
-        conntrack.record_outbound_meta(&meta, now);
+        conntrack.record_inbound_meta(&meta, peer_ipv4, now);
     }
     allowed
 }
@@ -935,6 +935,9 @@ async fn run_mobile_loop(
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<ControlCommand>(256);
     let (turn_creds_tx, mut turn_creds_rx) = mpsc::channel::<TurnCredsResponsePayload>(16);
+    let (turn_alloc_tx, mut turn_alloc_rx) =
+        mpsc::channel::<Result<(TurnSession, u64), String>>(2);
+    let mut turn_alloc_task: Option<tokio::task::JoinHandle<()>> = None;
 
     let ctrl_state = Arc::clone(&state);
     let initial_eps = probe_endpoints.clone();
@@ -983,27 +986,44 @@ async fn run_mobile_loop(
             Some(tc) = turn_creds_rx.recv() => {
                 turn_request_inflight_since = None;
                 if tc.ok && !tc.urls.is_empty() {
-                    match TurnSession::allocate(&tc.urls, tc.username, tc.credential).await {
-                        Ok(mut ts) => {
-                            ts.set_credential_ttl(tc.ttl_seconds);
-                            let eps = build_endpoint_list_with_mapped(
-                                probe_reflexive,
-                                None,
-                                &local_eps,
-                                Some(ts.relayed_addr),
-                            );
-                            let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
-                                endpoints: eps,
-                                nat_type: probe_nat_type.clone(),
-                            });
-                            turn_session = Some(ts);
-                        }
-                        Err(_) => {
-                            last_turn_retry = Some(Instant::now());
-                        }
+                    if let Some(prev) = turn_alloc_task.take() {
+                        prev.abort();
                     }
+                    let tx = turn_alloc_tx.clone();
+                    let urls = tc.urls;
+                    let username = tc.username;
+                    let credential = tc.credential;
+                    let ttl_seconds = tc.ttl_seconds;
+                    turn_alloc_task = Some(tokio::spawn(async move {
+                        let res = TurnSession::allocate(&urls, username, credential)
+                            .await
+                            .map(|ts| (ts, ttl_seconds));
+                        let _ = tx.send(res).await;
+                    }));
                 } else {
                     last_turn_retry = Some(Instant::now());
+                }
+            }
+            Some(alloc_res) = turn_alloc_rx.recv() => {
+                turn_alloc_task = None;
+                match alloc_res {
+                    Ok((mut ts, ttl_seconds)) => {
+                        ts.set_credential_ttl(ttl_seconds);
+                        let eps = build_endpoint_list_with_mapped(
+                            probe_reflexive,
+                            None,
+                            &local_eps,
+                            Some(ts.relayed_addr),
+                        );
+                        let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                            endpoints: eps,
+                            nat_type: probe_nat_type.clone(),
+                        });
+                        turn_session = Some(ts);
+                    }
+                    Err(_) => {
+                        last_turn_retry = Some(Instant::now());
+                    }
                 }
             }
             _ = tick.tick() => {
@@ -1017,6 +1037,7 @@ async fn run_mobile_loop(
                 if let Some(ts) = turn_session.as_mut() {
                     ts.maybe_refresh().await;
                     if ts.needs_reauth()
+                        && turn_alloc_task.is_none()
                         && can_request_turn(turn_request_inflight_since, last_turn_retry, now)
                         && cmd_tx
                             .try_send(ControlCommand::RequestTurn {
@@ -1028,7 +1049,8 @@ async fn run_mobile_loop(
                         turn_request_inflight_since = Some(now);
                         last_turn_retry = Some(now);
                     }
-                } else if peers.values().any(|ap| ap.use_relay)
+                } else if turn_alloc_task.is_none()
+                    && peers.values().any(|ap| ap.use_relay)
                     && can_request_turn(turn_request_inflight_since, last_turn_retry, now)
                     && cmd_tx
                         .try_send(ControlCommand::RequestTurn {
@@ -1161,6 +1183,7 @@ async fn run_mobile_loop(
                         entry.use_relay = true;
                         entry.tracker.mark_turn_requested();
                         if turn_session.is_none()
+                            && turn_alloc_task.is_none()
                             && can_request_turn(turn_request_inflight_since, last_turn_retry, now)
                             && cmd_tx
                                 .try_send(ControlCommand::RequestTurn {
@@ -1176,6 +1199,7 @@ async fn run_mobile_loop(
                     if entry.tracker.should_request_turn(now, entry.handshake_ok) {
                         entry.tracker.mark_turn_requested();
                         if turn_session.is_none()
+                            && turn_alloc_task.is_none()
                             && can_request_turn(turn_request_inflight_since, last_turn_retry, now)
                             && cmd_tx
                                 .try_send(ControlCommand::RequestTurn {
@@ -1378,106 +1402,108 @@ async fn run_mobile_loop(
                 }
             }
             turn_frame = turn_read, if has_turn => {
-                if let Some(raw) = turn_frame {
-                    let decoded = turn_session.as_ref().and_then(|ts| ts.decode_inbound_ref(&raw));
-                    match decoded {
-                        None => {
-                            if let Some(ts) = turn_session.as_mut() {
-                                let _ = ts.handle_control_frame(&raw).await;
-                            }
-                        }
-                        Some((pa_opt, wire)) => {
-                            let now = Instant::now();
-                            let wire_len = wire.len() as u64;
-                            let candidate_id = pa_opt
-                                .and_then(|pa| relay_addr_to_peer.get(&pa))
-                                .or_else(|| wg_receiver_index(wire).and_then(|idx| wg_index_to_peer.get(&idx)))
-                                .cloned();
-
-                            let mut matched_id: Option<String> = None;
-                            let mut reply_resp: Option<Vec<u8>> = None;
-                            let mut deliver_plain: Option<Vec<u8>> = None;
-
-                            if let Some(ref cid) = candidate_id {
-                                if let Some(ap) = peers.get_mut(cid) {
-                                    match ap.tunnel.decapsulate_from(pa_opt.map(|a| a.ip()), wire, &mut wg_buf) {
-                                        TunnResult::WriteToNetwork(resp) => {
-                                            matched_id = Some(cid.clone());
-                                            reply_resp = Some(resp.to_vec());
-                                        }
-                                        TunnResult::WriteToTunnelV4(plain, _) => {
-                                            matched_id = Some(cid.clone());
-                                            deliver_plain = Some(plain.to_vec());
-                                        }
-                                        _ => {}
-                                    }
+                match turn_frame {
+                    Some(raw) => {
+                        let decoded = turn_session.as_ref().and_then(|ts| ts.decode_inbound_ref(&raw));
+                        match decoded {
+                            None => {
+                                if let Some(ts) = turn_session.as_mut() {
+                                    let _ = ts.handle_control_frame(&raw).await;
                                 }
                             }
-                            if matched_id.is_none() && is_handshake_initiation(wire) {
-                                for (pid, ap) in peers.iter_mut() {
-                                    if candidate_id.as_deref() == Some(pid.as_str()) {
-                                        continue;
-                                    }
-                                    match ap.tunnel.decapsulate_from(pa_opt.map(|a| a.ip()), wire, &mut wg_buf) {
-                                        TunnResult::WriteToNetwork(resp) => {
-                                            matched_id = Some(pid.clone());
-                                            reply_resp = Some(resp.to_vec());
-                                            break;
-                                        }
-                                        TunnResult::WriteToTunnelV4(plain, _) => {
-                                            matched_id = Some(pid.clone());
-                                            deliver_plain = Some(plain.to_vec());
-                                            break;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
+                            Some((pa_opt, wire)) => {
+                                let now = Instant::now();
+                                let wire_len = wire.len() as u64;
+                                let candidate_id = pa_opt
+                                    .and_then(|pa| relay_addr_to_peer.get(&pa))
+                                    .or_else(|| wg_receiver_index(wire).and_then(|idx| wg_index_to_peer.get(&idx)))
+                                    .cloned();
 
-                            if let Some(pid) = matched_id {
-                                let reply_target = if let Some(ap) = peers.get_mut(&pid) {
-                                    if let Some(pa) = pa_opt {
-                                        if ap.relay_peer_addr != Some(pa) {
-                                            if let Some(old_rp) = ap.relay_peer_addr {
-                                                if relay_addr_to_peer.get(&old_rp).map(|s| s.as_str()) == Some(pid.as_str()) {
-                                                    relay_addr_to_peer.remove(&old_rp);
-                                                }
+                                let mut matched_id: Option<String> = None;
+                                let mut reply_resp: Option<Vec<u8>> = None;
+                                let mut deliver_plain: Option<Vec<u8>> = None;
+
+                                if let Some(ref cid) = candidate_id {
+                                    if let Some(ap) = peers.get_mut(cid) {
+                                        match ap.tunnel.decapsulate_from(pa_opt.map(|a| a.ip()), wire, &mut wg_buf) {
+                                            TunnResult::WriteToNetwork(resp) => {
+                                                matched_id = Some(cid.clone());
+                                                reply_resp = Some(resp.to_vec());
                                             }
-                                            relay_addr_to_peer.insert(pa, pid.clone());
-                                            ap.relay_peer_addr = Some(pa);
+                                            TunnResult::WriteToTunnelV4(plain, _) => {
+                                                matched_id = Some(cid.clone());
+                                                deliver_plain = Some(plain.to_vec());
+                                            }
+                                            _ => {}
                                         }
                                     }
-                                    ap.handshake_ok = true;
-                                    ap.use_relay = true;
-                                    ap.relay_rx_bytes += wire_len;
-                                    ap.relay_peer_addr.or(ap.endpoint)
-                                } else {
-                                    None
-                                };
-                                if let (Some(resp), Some(ts), Some(target)) = (reply_resp, turn_session.as_mut(), reply_target) {
-                                    let _ = ts.send_to_peer(target, &resp).await;
                                 }
-                                if let Some(plain) = deliver_plain {
-                                    policy.refresh_if_needed(&state, &policy_rev).await;
-                                    if policy.approved {
-                                        if let Some(ap) = peers.get(&pid) {
-                                            if let Some(peer_ip) = ap.peer_ipv4 {
-                                                let is_exit = policy.active_exit.as_deref() == Some(pid.as_str());
-                                                if should_accept_inbound_mobile(
-                                                    &plain,
-                                                    peer_ip,
-                                                    is_exit,
-                                                    self_ip,
-                                                    mesh_net,
-                                                    mesh_mask,
-                                                    &ap.info.tags,
-                                                    &policy.self_tags,
-                                                    &policy.sorted_rules,
-                                                    &policy.default_action,
-                                                    &mut conntrack,
-                                                    now,
-                                                ) {
-                                                    sink.send_packet(&plain);
+                                if matched_id.is_none() && is_handshake_initiation(wire) {
+                                    for (pid, ap) in peers.iter_mut() {
+                                        if candidate_id.as_deref() == Some(pid.as_str()) {
+                                            continue;
+                                        }
+                                        match ap.tunnel.decapsulate_from(pa_opt.map(|a| a.ip()), wire, &mut wg_buf) {
+                                            TunnResult::WriteToNetwork(resp) => {
+                                                matched_id = Some(pid.clone());
+                                                reply_resp = Some(resp.to_vec());
+                                                break;
+                                            }
+                                            TunnResult::WriteToTunnelV4(plain, _) => {
+                                                matched_id = Some(pid.clone());
+                                                deliver_plain = Some(plain.to_vec());
+                                                break;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+
+                                if let Some(pid) = matched_id {
+                                    let reply_target = if let Some(ap) = peers.get_mut(&pid) {
+                                        if let Some(pa) = pa_opt {
+                                            if ap.relay_peer_addr != Some(pa) {
+                                                if let Some(old_rp) = ap.relay_peer_addr {
+                                                    if relay_addr_to_peer.get(&old_rp).map(|s| s.as_str()) == Some(pid.as_str()) {
+                                                        relay_addr_to_peer.remove(&old_rp);
+                                                    }
+                                                }
+                                                relay_addr_to_peer.insert(pa, pid.clone());
+                                                ap.relay_peer_addr = Some(pa);
+                                            }
+                                        }
+                                        ap.handshake_ok = true;
+                                        ap.use_relay = true;
+                                        ap.relay_rx_bytes += wire_len;
+                                        ap.relay_peer_addr.or(ap.endpoint)
+                                    } else {
+                                        None
+                                    };
+                                    if let (Some(resp), Some(ts), Some(target)) = (reply_resp, turn_session.as_mut(), reply_target) {
+                                        let _ = ts.send_to_peer(target, &resp).await;
+                                    }
+                                    if let Some(plain) = deliver_plain {
+                                        policy.refresh_if_needed(&state, &policy_rev).await;
+                                        if policy.approved {
+                                            if let Some(ap) = peers.get(&pid) {
+                                                if let Some(peer_ip) = ap.peer_ipv4 {
+                                                    let is_exit = policy.active_exit.as_deref() == Some(pid.as_str());
+                                                    if should_accept_inbound_mobile(
+                                                        &plain,
+                                                        peer_ip,
+                                                        is_exit,
+                                                        self_ip,
+                                                        mesh_net,
+                                                        mesh_mask,
+                                                        &ap.info.tags,
+                                                        &policy.self_tags,
+                                                        &policy.sorted_rules,
+                                                        &policy.default_action,
+                                                        &mut conntrack,
+                                                        now,
+                                                    ) {
+                                                        sink.send_packet(&plain);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1486,12 +1512,61 @@ async fn run_mobile_loop(
                             }
                         }
                     }
+                    None => {
+                        let now = Instant::now();
+                        handle_mobile_turn_disconnect(
+                            &mut turn_session,
+                            turn_alloc_task.is_some(),
+                            probe_reflexive,
+                            &local_eps,
+                            &probe_nat_type,
+                            &cmd_tx,
+                            &mut turn_request_inflight_since,
+                            &mut last_turn_retry,
+                            now,
+                        );
+                    }
                 }
             }
         }
     }
 
+    if let Some(h) = turn_alloc_task.take() {
+        h.abort();
+    }
     ctrl_task.abort();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_mobile_turn_disconnect(
+    turn_session: &mut Option<TurnSession>,
+    turn_alloc_inflight: bool,
+    probe_reflexive: Option<SocketAddr>,
+    local_eps: &[String],
+    probe_nat_type: &wirebeam_core::state::NatType,
+    cmd_tx: &mpsc::Sender<ControlCommand>,
+    turn_request_inflight_since: &mut Option<Instant>,
+    last_turn_retry: &mut Option<Instant>,
+    now: Instant,
+) {
+    *turn_session = None;
+    let eps = build_endpoint_list_with_mapped(probe_reflexive, None, local_eps, None);
+    let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+        endpoints: eps,
+        nat_type: probe_nat_type.clone(),
+    });
+    if !turn_alloc_inflight
+        && can_request_turn(*turn_request_inflight_since, *last_turn_retry, now)
+        && cmd_tx
+            .try_send(ControlCommand::RequestTurn {
+                reason: "turn_disconnected".to_string(),
+                peer_id: None,
+            })
+            .is_ok()
+    {
+        *turn_request_inflight_since = Some(now);
+        *last_turn_retry = Some(now);
+    }
 }
 
 const MOBILE_BEAM_DNS_IP: Ipv4Addr = Ipv4Addr::new(10, 13, 0, 1);
@@ -1643,7 +1718,7 @@ mod dns_tests {
         let mut dns = vec![
             0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
-        for label in qname.split('.') {
+        for label in qname.split('.').filter(|l| !l.is_empty()) {
             dns.push(label.len() as u8);
             dns.extend_from_slice(label.as_bytes());
         }
@@ -1738,6 +1813,102 @@ mod dns_tests {
         let q = build_ipv4_udp_dns_query(src, dns_ip, "nas.team.wirebeam.io");
         assert!(try_handle_mobile_dns_packet_for_dns_ip(&q, src, dns_ip, &state).is_some());
         assert!(try_handle_mobile_dns_packet_for_dns_ip(&q, src, MOBILE_BEAM_DNS_IP, &state).is_none());
+    }
+
+    #[test]
+    fn mobile_dns_handles_bare_names_case_trailing_dot_empty_suffix_and_truncated() {
+        let mut state = sample_state();
+        let src = Ipv4Addr::new(10, 13, 0, 5);
+
+        // 1. Bare mesh hostname resolved when magic_dns_enabled == true, REFUSED when false.
+        let q_bare = build_ipv4_udp_dns_query(src, MOBILE_BEAM_DNS_IP, "nas");
+        let resp_bare = try_handle_mobile_dns_packet(&q_bare, src, &state).expect("bare hit");
+        assert_eq!(&resp_bare[34..36], &[0x00, 0x01]);
+        assert_eq!(&resp_bare[resp_bare.len() - 4..], &[10, 13, 0, 9]);
+
+        let q_bare_miss = build_ipv4_udp_dns_query(src, MOBILE_BEAM_DNS_IP, "ghost");
+        let resp_bare_miss = try_handle_mobile_dns_packet(&q_bare_miss, src, &state).expect("bare nxdomain");
+        assert_eq!(resp_bare_miss[31] & 0x0f, 3);
+
+        state.magic_dns_enabled = false;
+        let resp_bare_off = try_handle_mobile_dns_packet(&q_bare, src, &state).expect("bare refused");
+        assert_eq!(resp_bare_off[30] & 0x04, 0);
+        assert_eq!(resp_bare_off[31] & 0x0f, 5);
+        state.magic_dns_enabled = true;
+
+        // 2. Trailing-dot and mixed-case FQDN suffix matching.
+        let q_mixed = build_ipv4_udp_dns_query(src, MOBILE_BEAM_DNS_IP, "NaS.TeAm.WiReBeAm.Io.");
+        let resp_mixed = try_handle_mobile_dns_packet(&q_mixed, src, &state).expect("mixed case hit");
+        assert_eq!(&resp_mixed[34..36], &[0x00, 0x01]);
+        assert_eq!(&resp_mixed[resp_mixed.len() - 4..], &[10, 13, 0, 9]);
+
+        // 3. Empty dns_suffix refuses FQDNs while bare hostnames still respect magic_dns_enabled.
+        state.dns_suffix.clear();
+        let q_fqdn = build_ipv4_udp_dns_query(src, MOBILE_BEAM_DNS_IP, "nas.team.wirebeam.io");
+        let resp_empty_sfx = try_handle_mobile_dns_packet(&q_fqdn, src, &state).expect("empty suffix refused");
+        assert_eq!(resp_empty_sfx[31] & 0x0f, 5);
+        let resp_bare_empty_sfx = try_handle_mobile_dns_packet(&q_bare, src, &state).expect("bare still answered");
+        assert_eq!(&resp_bare_empty_sfx[resp_bare_empty_sfx.len() - 4..], &[10, 13, 0, 9]);
+
+        // 4. Truncated / malformed DNS payloads return None.
+        assert!(handle_mobile_dns_query(&state, &[]).is_none());
+        assert!(handle_mobile_dns_query(&state, &[0x12, 0x34, 0x01]).is_none());
+        let mut trunc = build_ipv4_udp_dns_query(src, MOBILE_BEAM_DNS_IP, "nas.team.wirebeam.io");
+        trunc.truncate(32); // cut inside DNS question
+        trunc[2..4].copy_from_slice(&(32u16).to_be_bytes());
+        trunc[24..26].copy_from_slice(&(12u16).to_be_bytes());
+        assert!(try_handle_mobile_dns_packet(&trunc, src, &state).is_none());
+    }
+
+    #[test]
+    fn mobile_turn_disconnect_clears_session_removes_relay_and_requests_turn() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
+        let mut turn_session: Option<TurnSession> = None;
+        let mut inflight = None;
+        let mut last_retry = None;
+        let now = Instant::now();
+        let local_eps = vec!["192.168.1.5:41820".to_string()];
+
+        handle_mobile_turn_disconnect(
+            &mut turn_session,
+            false,
+            Some("203.0.113.5:41820".parse().unwrap()),
+            &local_eps,
+            &NatType::Cone,
+            &cmd_tx,
+            &mut inflight,
+            &mut last_retry,
+            now,
+        );
+        assert!(turn_session.is_none());
+        assert!(inflight.is_some());
+        match cmd_rx.try_recv().unwrap() {
+            ControlCommand::UpdateEndpoints { endpoints, .. } => {
+                assert!(endpoints.iter().all(|e| !e.starts_with("relay:")));
+            }
+            _ => panic!("expected UpdateEndpoints without relay"),
+        }
+        match cmd_rx.try_recv().unwrap() {
+            ControlCommand::RequestTurn { reason, .. } => {
+                assert_eq!(reason, "turn_disconnected");
+            }
+            _ => panic!("expected RequestTurn"),
+        }
+
+        // Second disconnect inside cooldown window must NOT emit another RequestTurn.
+        handle_mobile_turn_disconnect(
+            &mut turn_session,
+            false,
+            None,
+            &local_eps,
+            &NatType::Cone,
+            &cmd_tx,
+            &mut inflight,
+            &mut last_retry,
+            now + Duration::from_secs(1),
+        );
+        assert!(matches!(cmd_rx.try_recv(), Ok(ControlCommand::UpdateEndpoints { .. })));
+        assert!(cmd_rx.try_recv().is_err());
     }
 
     #[test]

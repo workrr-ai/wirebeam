@@ -18,7 +18,14 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.networkextension.packet-tunnel</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).PacketTunnelProvider</string>
+	</dict>
 	<key>WirebeamKeychainAccessGroup</key>
-	<string>$(AppIdentifierPrefix)group.io.wirebeam.app</string>
+	<string>$(DEVELOPMENT_TEAM).group.io.wirebeam.app</string>
 </dict>
 </plist>
