@@ -1992,13 +1992,22 @@ table.vs-table { width: 100%; border-collapse: collapse; }
 
 /* Spacious Devices Table & Row Action Menu */
 .devices-table-wrap { overflow: visible; }
-.devices-table th:first-child,
-.devices-table td:first-child {
-  min-width: 280px;
-  width: 40%;
+.devices-table th.col-check,
+.devices-table td.col-check {
+  width: 36px;
+  min-width: 36px;
+  max-width: 40px;
+  padding-left: 12px;
+  padding-right: 4px;
+  text-align: center;
 }
-.devices-table th:not(:first-child):not(:nth-child(4)),
-.devices-table td:not(:first-child):not(:nth-child(4)) {
+.devices-table th:nth-child(2),
+.devices-table td:nth-child(2) {
+  min-width: 240px;
+  width: 34%;
+}
+.devices-table th:not(:nth-child(2)):not(:nth-child(5)),
+.devices-table td:not(:nth-child(2)):not(:nth-child(5)) {
   white-space: nowrap;
 }
 .device-cell {
@@ -2672,8 +2681,8 @@ table.vs-table { width: 100%; border-collapse: collapse; }
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
-  margin-bottom: 10px;
+  padding: 5px 10px;
+  margin-bottom: 8px;
   background: var(--surface-alt, rgba(15, 23, 42, 0.03));
   border: 1px solid var(--border);
   border-radius: 8px;
