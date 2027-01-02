@@ -188,22 +188,22 @@ Expose local or mesh HTTP/HTTPS services through Cloudflare Universal SSL (priva
 
 ## Optional Secrets (Hosted / Commercial Mode)
 
-The self-host config (`wrangler.selfhost.jsonc`) strips out billing and bot-protection bloat. If you run a full Hosted Cloud deployment using `control-plane/wrangler.jsonc`, these optional secrets and vars apply:
+The self-host config (`wrangler.selfhost.jsonc`) only needs **`JWT_SECRET`** (plus optional `TURN_KEY_ID`, `TURN_API_TOKEN`, `TURNSTILE_SECRET_KEY`, and `TUNNEL_BASE_DOMAINS`). Hosted Cloud Pro features run on the separate `wirebeam-cloud` Worker bound via `CLOUD_PRO` on `control-plane/wrangler.jsonc`, where the following Pro secrets live:
 
-| Secret / Var | Purpose |
-| :--- | :--- |
-| `JWT_SECRET` | **Required.** Signs user session and device JWTs. |
-| `BYOC_ENCRYPTION_KEY` | Encrypts Wirebeam AI **Your Cloudflare (BYOC)** API tokens at rest (AES-256-GCM + AAD). |
-| `BILLING_BOOTSTRAP_SECRET` | Gates `/v1/billing/bootstrap-plans` for administrative Stripe plan initialization. |
-| `TURN_KEY_ID` | Cloudflare Realtime TURN key ID for relay credential minting. |
-| `TURN_API_TOKEN` | Cloudflare Realtime TURN API token (server-side only). |
-| `STRIPE_SECRET_KEY` | Stripe Checkout & subscription API key (subscriptions + prepaid Wirebeam AI top-ups). |
-| `STRIPE_WEBHOOK_SECRET` | Verifies incoming Stripe webhook signatures. |
-| `TURNSTILE_SECRET_KEY` | Optional Cloudflare Turnstile bot protection for sign-in flows. |
-| `MAX_GLOBAL_TURN_BYTES` | Optional global relay egress hard cap safeguard. |
-| `MAX_GLOBAL_AI_DAILY_MICROCENTS` | Optional daily global Wirebeam AI spend circuit breaker (UTC). |
-| `AI_GATEWAY_ID` | Optional Cloudflare AI Gateway ID for caching, logging, and telemetry. |
-| `TUNNEL_BASE_DOMAINS` | Comma-separated wildcard base domains for HTTPS Edge Tunnels (e.g. `wirebeam.app,wirebeam.dev`). |
+| Secret / Var | Where It Lives | Purpose |
+| :--- | :--- | :--- |
+| `JWT_SECRET` | Core & Self-Host | **Required.** Signs user session and device JWTs. |
+| `TURN_KEY_ID` | Core & Self-Host | Optional Cloudflare Realtime TURN key ID for relay credential minting. |
+| `TURN_API_TOKEN` | Core & Self-Host | Optional Cloudflare Realtime TURN API token (server-side only). |
+| `TURNSTILE_SECRET_KEY` | Core & Self-Host | Optional Cloudflare Turnstile bot protection for sign-in flows. |
+| `TUNNEL_BASE_DOMAINS` | Core & Self-Host | Comma-separated wildcard base domains for HTTPS Edge Tunnels (e.g. `wirebeam.app,wirebeam.dev`). |
+| `BYOC_ENCRYPTION_KEY` | `wirebeam-cloud` (Pro) | Encrypts **Your Cloudflare (BYOC)** API tokens at rest (AES-256-GCM + AAD). |
+| `BILLING_BOOTSTRAP_SECRET` | `wirebeam-cloud` (Pro) | Gates `/v1/billing/bootstrap-plans` for administrative Stripe plan initialization. |
+| `STRIPE_SECRET_KEY` | `wirebeam-cloud` (Pro) | Stripe Checkout & subscription API key (subscriptions + prepaid Wirebeam AI top-ups). |
+| `STRIPE_WEBHOOK_SECRET` | `wirebeam-cloud` (Pro) | Verifies incoming Stripe webhook signatures. |
+| `MAX_GLOBAL_TURN_BYTES` | `wirebeam-cloud` (Pro) | Optional global relay egress hard cap safeguard. |
+| `MAX_GLOBAL_AI_DAILY_MICROCENTS` | `wirebeam-cloud` (Pro) | Optional daily global Wirebeam AI spend circuit breaker (UTC). |
+| `AI_GATEWAY_ID` | `wirebeam-cloud` (Pro) | Optional Cloudflare AI Gateway ID for caching, logging, and telemetry. |
 
 ---
 
@@ -272,5 +272,7 @@ Wirebeam's open-source release pipeline (`.github/workflows/release.yml`) suppor
 | Variable | Purpose |
 | :--- | :--- |
 | `WIREBEAM_RELEASES_URL` | Point `wirebeam-daemon` to your own mirrored release bucket / `latest.json` URL (HTTPS required). |
-| `WIREBEAM_RELEASE_PUBKEY` | Override the pinned base64 Ed25519 public key at runtime. |
+| `WIREBEAM_RELEASE_PUBKEY` | Override the pinned base64 Ed25519 public key at runtime (requires `WIREBEAM_ALLOW_CUSTOM_PUBKEY=1` when compiled with a pinned key). |
+| `WIREBEAM_ALLOW_CUSTOM_PUBKEY=1` | Explicitly opt in to overriding a compile-time pinned `WIREBEAM_RELEASE_PUBKEY`. |
+| `WIREBEAM_ALLOW_UNSIGNED_UPDATES=1` | Permit unsigned updates (local development/testing only — never use in production). |
 | `WIREBEAM_AUTO_UPDATE=0` | Disable automatic background daemon updates (manual `wirebeam update` still works). |

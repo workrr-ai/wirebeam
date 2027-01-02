@@ -257,6 +257,21 @@ wirebeam login \
   --name staging-01
 ```
 
+### Multi-Network Connections
+
+Stay connected to more than one isolated Wirebeam network at the same time from a single device:
+
+```sh
+# List enrolled, connected, and available (owned/invited) networks
+wirebeam networks
+
+# Connect an additional network simultaneously (auto-enrolls if needed)
+wirebeam connect staging --name laptop-staging
+
+# Disconnect a single network while leaving others connected
+wirebeam disconnect staging
+```
+
 ---
 
 ## Mobile (Android APK & iOS XCFramework)

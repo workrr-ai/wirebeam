@@ -85,6 +85,8 @@ if (dryRun) {
     hasTunnelsDocs: /HTTPS Tunnels/i.test(body) && /wirebeam share/i.test(body),
     hasSsoDocs: /SSO Apps/i.test(body) && /Device Gate/i.test(body),
     hasSettingsAlertsDocs: /Alerts & Notifications/i.test(body) && /tunnel\.dns_drift/i.test(body),
+    hasMultiNetworkDocs: /wirebeam connect/i.test(body),
+    hasAgentSelfHostDocs: /AGENT-SELF-HOST\.md/i.test(body),
   }, null, 2));
   process.exit(0);
 }

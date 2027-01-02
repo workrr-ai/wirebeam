@@ -69,7 +69,7 @@ This document describes Wirebeam's trust boundaries, cryptographic guarantees, d
 
 ## 8. SSO Apps (OIDC & Device Gate) & Alert Webhooks
 
-- **OIDC Signing & PKCE:** `control-plane/src/oidc.ts` signs tokens with `ES256` (public keys exposed at `/.well-known/jwks.json`), enforces PKCE `S256`, and validates exact HTTPS or `localhost` redirect URIs.
+- **OIDC Signing & PKCE:** The hosted Pro `wirebeam-cloud` service (bound via `CLOUD_PRO`) signs tokens with `ES256` (public keys exposed at `/.well-known/jwks.json`), enforces PKCE `S256`, and validates exact HTTPS or `localhost` redirect URIs.
 - **Local Daemon Attestation:** `client/crates/wirebeam-daemon/src/attest.rs` binds exclusively to loopback (`127.0.0.1:41823`, `WIREBEAM_ATTEST_ADDR`) and stays alive when VPN is off so browsers receive deterministic **VPN Required** states.
 - **Alert Webhook SSRF Protection:** `control-plane/src/alerts.ts` requires `https://` webhook URLs and blocks private, loopback, link-local, CGNAT, and multicast IPv4 ranges.
 

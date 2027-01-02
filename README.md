@@ -8,7 +8,7 @@
 A tiny ~10 MB **Rust** client (`boringtun` + `tokio`), 1-command setup, visual rules (zero HuJSON), and 1-click **MIT** self-hosting on Cloudflare.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v0.2.13-111827.svg)](https://github.com/workrr-ai/wirebeam/releases)
+[![Release](https://img.shields.io/badge/Release-v0.3.0-111827.svg)](https://github.com/workrr-ai/wirebeam/releases)
 [![CI](https://github.com/workrr-ai/wirebeam/actions/workflows/ci.yml/badge.svg)](https://github.com/workrr-ai/wirebeam/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Client-Rust%20%2B%20boringtun-DEA584.svg)](client/Cargo.toml)
 [![Cloudflare Workers](https://img.shields.io/badge/Control%20Plane-Cloudflare%20Workers-F38020.svg)](control-plane/wrangler.selfhost.jsonc)
@@ -185,7 +185,7 @@ Wirebeam includes native **iOS** (`mobile/ios/` SwiftUI + `NEPacketTunnelProvide
 
 Opt-in and **off by default** (located directly under **Devices** in the dashboard). Give every approved device on your mesh zero-key, OpenAI-compatible AI resolved locally via **BeamDNS** (`ai.<network>.wirebeam.io`, never public DNS) and authenticated by device identity—no API keys on disk.
 
-- **65 Models Across 16 Providers:** Frontier models via Cloudflare AI Gateway Unified Billing (**Anthropic** Claude, **OpenAI** GPT, **Google** Gemini, **xAI** Grok) plus **Cloudflare Workers AI** open-weight chat, embeddings, and audio STT (Llama, DeepSeek, Kimi, GLM, Qwen, Whisper, Deepgram Nova 3) with **18 `wb/*` short aliases**.
+- **65 Models Across 16 Providers:** Frontier models via Cloudflare AI Gateway Unified Billing (**Anthropic** Claude, **OpenAI** GPT, **Google** Gemini, **xAI** Grok) plus **Cloudflare Workers AI** open-weight chat, embeddings, and audio STT (Llama, DeepSeek, Kimi, GLM, Qwen, Whisper, Deepgram Nova 3) with **17 `wb/*` short aliases**.
 - **Endpoints:** `GET /v1/models`, `POST /v1/chat/completions` (SSE streaming + tools), `POST /v1/embeddings`, `POST /v1/audio/transcriptions` (up to 25 MB).
 - **Tag AI Policies & Per-Model RPM:** Default-deny, model filter chips & search, bulk device tagging, daily/monthly USD spend caps per device (UTC), and **per-model RPM limits**.
 - **Reports → Wirebeam AI:** Track monthly spend, tokens, latency, top devices, by model, by tag, 6-month trend, and CSV/JSON export.
@@ -280,6 +280,12 @@ wirebeam up --key <wb_join_...>
 
 See **[`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md)** for manual deployment, custom domains, optional Cloudflare Realtime TURN relay setup (1,000 GB/mo free egress allowance), and upgrades.
 
+**Option B: AI Agent Setup (Claude Code / Codex / Antigravity)**  
+Copy `.env.selfhost.example` → `.env.selfhost` (gitignored), customize any optional domain/tunnel/TURN settings, and prompt your coding agent:
+```text
+Read docs/AGENT-SELF-HOST.md and deploy Wirebeam to my Cloudflare account using .env.selfhost.
+```
+
 ---
 
 ## Complete CLI & Environment Reference
@@ -295,6 +301,9 @@ Global flag: `--socket <PATH>` (default: `/var/run/wirebeam/daemon.sock` on Unix
 | `wirebeam login` | `[--control-plane <URL>] [--key <tok>] [--network <ID> --auth-key <KEY>] [--email <ADDR>] [--name <HOST>]` | Authenticate and register this device without starting the tunnel. |
 | `wirebeam down` | — | Disconnect the Wirebeam tunnel and clean routes. |
 | `wirebeam status` | — | Show mesh status, assigned IP, key expiry countdown, scoped egress routes, active rules, and connected peers. |
+| `wirebeam networks` | — | List enrolled, connected, and available (owned/invited) networks. |
+| `wirebeam connect <network>` | `[--name <HOST>]` | Connect an additional network simultaneously (auto-enrolls if needed). |
+| `wirebeam disconnect <network>` | — | Disconnect a single network while leaving others connected. |
 | `wirebeam ping <host>` | `<host>` | Resolve a peer mesh DNS name (e.g. `<node>.wirebeam.io`). |
 | `wirebeam exit-node` | `[<name>\|off]` | Route traffic via an approved exit node, or pass `off` / omit to clear. |
 | `wirebeam rules` | — | Print active deterministic ACL rules synced from the control plane. |
@@ -318,7 +327,9 @@ Global flag: `--socket <PATH>` (default: `/var/run/wirebeam/daemon.sock` on Unix
 | `WIREBEAM_NO_TUN` | `false` (`0`) | Set to `1` or `true` to run the daemon in dry-run mode without creating a TUN interface. |
 | `WIREBEAM_AUTO_UPDATE` | `1` (enabled) | Set to `0` to disable automatic background daemon updates (within 24h). |
 | `WIREBEAM_RELEASES_URL` | `https://wirebeam.io/releases` | Override release manifest (`latest.json`) base URL in `wirebeam-daemon`. |
-| `WIREBEAM_RELEASE_PUBKEY` | *(pinned at compile time)* | Override the base64 Ed25519 public key used to verify release manifests. |
+| `WIREBEAM_RELEASE_PUBKEY` | *(pinned at compile time)* | Override the base64 Ed25519 public key used to verify release manifests (requires `WIREBEAM_ALLOW_CUSTOM_PUBKEY=1` when a key is compiled in). |
+| `WIREBEAM_ALLOW_CUSTOM_PUBKEY` | `0` (disabled) | Set to `1` to allow overriding the compile-time pinned `WIREBEAM_RELEASE_PUBKEY`. |
+| `WIREBEAM_ALLOW_UNSIGNED_UPDATES` | `0` (disabled) | Set to `1` to permit unsigned updates (local dev/testing only — never enable in production). |
 | `WIREBEAM_DOWNLOAD_URL` | `https://wirebeam.io/releases` | Override release base URL in `install.sh` / `install.ps1`. |
 | `WIREBEAM_INSTALL_DIR` | `/usr/local/bin` (Windows: `Program Files\Wirebeam`) | Override binary installation directory. |
 
@@ -377,12 +388,13 @@ cd control-plane && npm ci && npm run typecheck && npm run test
 
 ```text
 wirebeam/
-├── control-plane/             # Cloudflare Worker API, NetworkDO, Wirebeam AI, dashboard & docs site
+├── .env.selfhost.example      # Template for gitignored AI-agent / custom self-host configuration
+├── control-plane/             # MIT Core Cloudflare Worker API, NetworkDO, dashboard & docs site
 │   ├── migrations/            # D1 SQLite schema migrations
 │   ├── public/                # Static web dashboard, marketing site, exit.sh, AWS CFN, install scripts & images
-│   ├── src/                   # Hono API, auth, billing, TURN, Durable Objects, mesh-ai.ts, tunnels.ts, oidc.ts, alerts.ts & cloudflare-dns.ts
-│   ├── test/                  # Vitest Workers runtime suite (mesh-ai, tunnels, oidc, username-invites, settings-alerts, egress, audit & security)
-│   ├── wrangler.jsonc         # Hosted Cloud configuration
+│   ├── src/                   # Hono API, edition.ts, auth.ts, teams.ts, tunnels.ts, turn.ts, alerts.ts, email.ts, crypto.ts, network-do.ts
+│   ├── test/                  # Vitest Workers runtime suite (pro-extension, tunnels, username-invites, settings-alerts, egress, audit & security)
+│   ├── wrangler.jsonc         # Hosted Cloud configuration (binds hosted Pro `wirebeam-cloud` via `CLOUD_PRO`)
 │   └── wrangler.selfhost.jsonc # Clean MIT self-host configuration
 ├── client/
 │   ├── crates/
@@ -396,7 +408,7 @@ wirebeam/
 │   └── android/               # Native Kotlin Jetpack Compose app + VpnService (not yet distributed)
 ├── packaging/                 # install.sh, install.ps1, systemd, launchd, Homebrew, winget, Dockerfile, mobile
 ├── scripts/                   # self-host.sh, e2e-mesh.sh & sync-docs-to-ava.mjs (Ava AI KB sync)
-├── docs/                      # Installation, Self-Hosting, Compiling, Wirebeam AI, Tunnels, SSO Apps, Settings/Alerts, Static Egress, Mobile & Security guides
+├── docs/                      # Installation, Self-Hosting, AGENT-SELF-HOST, Compiling, Wirebeam AI, Tunnels, SSO Apps, Settings/Alerts, Static Egress, Mobile & Security guides
 └── .github/workflows/         # Multi-OS CI, E2E mesh, security checks, signed releases & Ava KB sync
 ```
 

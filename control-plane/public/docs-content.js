@@ -123,7 +123,7 @@ export const DOCS_SECTIONS = [
     category: "cli",
     title: "CLI Reference",
     summary: "Every subcommand and flag in the wirebeam Rust CLI.",
-    keywords: "cli command up login join down status ping exit-node rules ai share tunnel pubkey update version control-plane key name network auth-key email releases-url",
+    keywords: "cli command up login join down status networks connect disconnect ping exit-node rules ai share tunnel pubkey update version control-plane key name network auth-key email releases-url",
     render: ({ dnsSuffix }) => `
       <p class="muted">The <code>wirebeam</code> CLI talks to the local background daemon over a UID-gated Unix socket (<code>/var/run/wirebeam/daemon.sock</code>, falling back to <code>$XDG_RUNTIME_DIR/wirebeam/daemon.sock</code> or <code>~/.config/wirebeam/daemon.sock</code>) or authenticated loopback TCP with <code>ipc.token</code> on Windows. Run any command with <code>--help</code> for inline usage.</p>
       <div class="table-wrap">
@@ -135,6 +135,9 @@ export const DOCS_SECTIONS = [
             <tr><td><code>wirebeam join &lt;token&gt;</code></td><td><code>--name &lt;node&gt;</code></td><td>One-step alias to join a network using a <code>wb_join_...</code> token.</td></tr>
             <tr><td><code>wirebeam down</code></td><td>—</td><td>Disconnects the WireGuard tunnel and cleans up routes.</td></tr>
             <tr><td><code>wirebeam status</code></td><td>—</td><td>Displays this node's mesh IP, NAT type, key expiry countdown, active scoped egress routes, connected peers, and direct vs. relay path.</td></tr>
+            <tr><td><code>wirebeam networks</code></td><td>—</td><td>Lists enrolled, connected, and available (owned/invited) networks.</td></tr>
+            <tr><td><code>wirebeam connect &lt;network&gt;</code></td><td><code>--name &lt;node&gt;</code></td><td>Connects an additional network simultaneously (auto-enrolls if needed).</td></tr>
+            <tr><td><code>wirebeam disconnect &lt;network&gt;</code></td><td>—</td><td>Disconnects a single network while leaving others connected.</td></tr>
             <tr><td><code>wirebeam ping &lt;host&gt;</code></td><td>—</td><td>Resolves a peer BeamDNS name (e.g. <code>laptop.${dnsSuffix}</code>).</td></tr>
             <tr><td><code>wirebeam exit-node [name|off]</code></td><td>Optional device name or <code>off</code></td><td>Routes outbound internet traffic through an approved exit node; pass <code>off</code> or omit to clear.</td></tr>
             <tr><td><code>wirebeam rules</code></td><td>—</td><td>Prints the active deterministic ACL rules enforced locally on this device.</td></tr>
@@ -147,7 +150,7 @@ export const DOCS_SECTIONS = [
           </tbody>
         </table>
       </div>
-      ${codeBlock(`# Connect interactively\nwirebeam up\n\n# Headless join with custom hostname\nwirebeam up --key <wb_join_...> --name ci-runner-01\n\n# Check Wirebeam AI status\nwirebeam ai status\n\n# Expose localhost:3000 over Cloudflare-edge HTTPS (private by default)\nwirebeam share 3000\nwirebeam share 8080 --slug my-demo --domain wirebeam.dev --public\nwirebeam tunnel list\nwirebeam tunnel access my-demo private\nwirebeam tunnel rm my-demo\n\n# Explicit self-hosted login\nwirebeam login \\\n  --control-plane https://vpn.example.com \\\n  --network <net_id> \\\n  --auth-key <wb_ak_...> \\\n  --name staging-01\n\n# Route all traffic through an approved exit node, then restore direct routing\nwirebeam exit-node home-server\nwirebeam exit-node off`)}
+      ${codeBlock(`# Connect interactively\nwirebeam up\n\n# Stay connected to multiple networks simultaneously\nwirebeam networks\nwirebeam connect staging --name laptop-staging\nwirebeam disconnect staging\n\n# Headless join with custom hostname\nwirebeam up --key <wb_join_...> --name ci-runner-01\n\n# Check Wirebeam AI status\nwirebeam ai status\n\n# Expose localhost:3000 over Cloudflare-edge HTTPS (private by default)\nwirebeam share 3000\nwirebeam share 8080 --slug my-demo --domain wirebeam.dev --public\nwirebeam tunnel list\nwirebeam tunnel access my-demo private\nwirebeam tunnel rm my-demo\n\n# Explicit self-hosted login\nwirebeam login \\\n  --control-plane https://vpn.example.com \\\n  --network <net_id> \\\n  --auth-key <wb_ak_...> \\\n  --name staging-01\n\n# Route all traffic through an approved exit node, then restore direct routing\nwirebeam exit-node home-server\nwirebeam exit-node off`)}
     `,
   },
   {
@@ -217,6 +220,9 @@ export const DOCS_SECTIONS = [
       <h4>Full Exit Node Routing</h4>
       ${codeBlock(`# Route all outbound internet traffic through an approved exit node\nwirebeam exit-node us-east-egress\n\n# Restore direct internet routing\nwirebeam exit-node off`)}
       <p class="caption">OS forwarding &amp; NAT are configured automatically on Linux (<code>iptables</code> MASQUERADE). Exit-node NAT hosting is currently Linux-only; macOS, Windows, iOS, and Android can <em>use</em> exit nodes. Desktop clients pin <code>/32</code> bypass routes for the control plane, exit-node WAN endpoint, and TURN relay before installing split-default routes.</p>
+      <div class="docs-callout tip">
+        <strong>Simultaneous Multi-Network Connections:</strong> One device can stay connected to multiple networks at the same time (for example, <code>homelab</code> and <code>prod</code>). Use <code>wirebeam networks</code> to list enrolled and available networks, <code>wirebeam connect &lt;network&gt;</code> to add a live connection (auto-enrolling if needed), and <code>wirebeam disconnect &lt;network&gt;</code> to drop one without disconnecting the others.
+      </div>
       <div class="docs-callout warn">
         <strong>Security guardrail:</strong> Exit nodes only forward internet-bound traffic whose inner source IP matches the sending peer's mesh IP and never bounce traffic back to another mesh <code>/16</code> address.
       </div>
@@ -546,6 +552,9 @@ export const DOCS_SECTIONS = [
             <tr><td><strong>Member</strong></td><td>Connect own devices &amp; view network peers</td><td>No</td><td>No</td></tr>
           </tbody>
         </table>
+      </div>
+      <div class="docs-callout tip">
+        <strong>Simultaneous Multi-Network Connections:</strong> One device can stay connected to multiple networks at the same time (for example, <code>homelab</code> and <code>prod</code>). Use <code>wirebeam networks</code> to list enrolled and available networks, <code>wirebeam connect &lt;network&gt;</code> to add a live connection (auto-enrolling if needed), and <code>wirebeam disconnect &lt;network&gt;</code> to drop one without disconnecting the others.
       </div>
       <div class="docs-callout warn">
         <strong>Instant revocation:</strong> Removing a member from the <strong>Team</strong> tab immediately disconnects all of their devices in that network. To separate production from homelab or personal devices, click <strong>+</strong> on the <strong>Network</strong> switcher in the sidebar—each network has its own isolated Durable Object, peer map, BeamDNS suffix, and Access Ruleset.
