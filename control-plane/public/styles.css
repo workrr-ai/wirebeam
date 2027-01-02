@@ -3244,6 +3244,8 @@ tr.row-selected td {
   line-height: 1.55;
 }
 .migrate-prompt-box {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   padding: 14px 16px;
   border-radius: 12px;
@@ -3263,6 +3265,21 @@ tr.row-selected td {
   gap: 10px;
   margin-top: auto;
   padding-top: 4px;
+}
+@media (min-width: 901px) {
+  .migrate-grid {
+    align-items: stretch;
+  }
+  .migrate-card {
+    display: grid;
+    grid-row: span 6;
+    grid-template-rows: subgrid;
+    row-gap: 14px;
+  }
+  .migrate-card-foot {
+    margin-top: 0;
+    align-self: end;
+  }
 }
 
 .vs-win-strip {
