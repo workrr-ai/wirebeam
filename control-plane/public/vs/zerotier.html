@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wirebeam vs. ZeroTier — Modern WireGuard Mesh, Unlimited Devices &amp; Built-in Tunnels</title>
+    <meta name="description" content="Compare Wirebeam and ZeroTier: unlimited devices free forever vs 10-device free cap, audited WireGuard (boringtun) vs proprietary protocol, 1-click Cloudflare self-host, HTTPS tunnels, and flat-rate Fleet Ops." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="site-nav">
+      <div class="nav-inner">
+        <a href="/" class="brand"><img src="/favicon.svg" alt="" width="26" height="26" /><span>Wirebeam</span></a>
+        <nav class="nav-links">
+          <a href="/#mesh">Mesh</a>
+          <a href="/#pricing">Pricing</a>
+          <a href="/#seat-tax-calc">Calculator</a>
+          <a href="/vs/tailscale">vs Tailscale</a>
+          <a href="/vs/ngrok">vs ngrok</a>
+          <a href="/docs">Docs</a>
+        </nav>
+        <div class="row gap">
+          <a href="https://github.com/workrr-ai/wirebeam" target="_blank" rel="noopener" class="btn ghost sm">GitHub</a>
+          <a href="https://app.wirebeam.io/?ref=vs_zerotier" class="btn primary sm">Start free</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="section" style="max-width:960px;padding-top:48px;">
+      <span class="eyebrow">Wirebeam vs. ZeroTier</span>
+      <h1 class="hero-title" style="font-size:clamp(2rem,4vw,3rem);text-align:left;">Unlimited devices. Standard WireGuard. Built for modern fleets.</h1>
+      <p class="muted" style="font-size:1.05rem;line-height:1.6;max-width:720px;margin:0 0 28px;">
+        ZeroTier caps free networks at 10 devices and uses a proprietary Layer-2 protocol. Wirebeam gives you unlimited devices on audited WireGuard (<code>boringtun</code>) in a ~10 MB MIT Rust binary&mdash;plus built-in HTTPS tunnels, static IP egress, and flat-rate Fleet Ops.
+      </p>
+
+      <div class="row gap" style="flex-wrap:wrap;margin-bottom:32px;">
+        <a href="https://app.wirebeam.io/?ref=vs_zerotier" class="btn primary lg">Start free &mdash; $0/mo</a>
+        <a href="/#pricing" class="btn lg">View pricing</a>
+      </div>
+
+      <div class="card compact-vs" style="margin-bottom:28px;">
+        <div class="table-wrap">
+          <table class="vs-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th class="vs-wb">Wirebeam</th>
+                <th>ZeroTier</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Free device limit</strong></td>
+                <td class="vs-wb">Unlimited users &amp; devices</td>
+                <td>10 devices (non-commercial)</td>
+              </tr>
+              <tr>
+                <td><strong>Transport protocol</strong></td>
+                <td class="vs-wb">Standard WireGuard (<code>boringtun</code>)</td>
+                <td>Proprietary VL1 / VL2 protocol</td>
+              </tr>
+              <tr>
+                <td><strong>Client architecture</strong></td>
+                <td class="vs-wb">~10 MB Rust (macOS, Linux, Windows, iOS, Android)</td>
+                <td>C++ daemon + custom virtual NIC</td>
+              </tr>
+              <tr>
+                <td><strong>Self-hosting</strong></td>
+                <td class="vs-wb">1-click Cloudflare Workers (MIT)</td>
+                <td>Self-host controller / moon servers</td>
+              </tr>
+              <tr>
+                <td><strong>Access rules (ACLs)</strong></td>
+                <td class="vs-wb">Visual tag rules + Default-Deny</td>
+                <td>Text-based Flow Rules DSL</td>
+              </tr>
+              <tr>
+                <td><strong>HTTPS Tunnels &amp; App Gate</strong></td>
+                <td class="vs-wb">Built-in (private, public &amp; custom domains)</td>
+                <td>Not included</td>
+              </tr>
+              <tr>
+                <td><strong>Scoped Static IP Egress</strong></td>
+                <td class="vs-wb">1-click VPS / AWS CIDR routing (Free)</td>
+                <td>Manual routing setup</td>
+              </tr>
+              <tr>
+                <td><strong>Bulk Fleet Provisioning</strong></td>
+                <td class="vs-wb">CSV pre-provisioning, IPAM, 8-target IaC/MDM ($99/mo flat)</td>
+                <td>Custom tier / per-node billing</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="dark-code-card" style="margin-bottom:28px;">
+        <div class="term-comment"># Enroll a fleet node with pre-provisioned tags &amp; static mesh IP</div>
+        <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/install.sh | sh</div>
+        <div><span class="term-prompt">$</span> wirebeam up --auth-key wb_enroll_...</div>
+        <div class="term-ok">&#10003; Enrolled &middot; Audited WireGuard P2P &middot; Visual ACLs applied</div>
+      </div>
+
+      <div class="card row between" style="flex-wrap:wrap;gap:16px;align-items:center;">
+        <div>
+          <strong style="font-size:1.05rem;">Outgrew the 10-device cap?</strong>
+          <p class="muted" style="margin:4px 0 0;">Connect unlimited devices for free today&mdash;or automate hundreds with $99/mo flat Fleet Ops.</p>
+        </div>
+        <div class="row gap" style="flex-wrap:wrap;">
+          <a href="/#seat-tax-calc" class="btn">Seat-Tax Calculator</a>
+          <a href="https://app.wirebeam.io/?ref=vs_zerotier" class="btn primary">Start free</a>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="nav-inner">
+        <span class="muted">Wirebeam &middot; <a href="mailto:support@wirebeam.io">support@wirebeam.io</a></span>
+        <div class="row gap" style="flex-wrap:wrap;">
+          <a href="/vs/tailscale" class="muted">vs Tailscale</a>
+          <a href="/vs/ngrok" class="muted">vs ngrok</a>
+          <a href="/docs" class="muted">Docs</a>
+          <a href="/security" class="muted">Security</a>
+          <a href="/privacy" class="muted">Privacy</a>
+          <a href="/terms" class="muted">Terms</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

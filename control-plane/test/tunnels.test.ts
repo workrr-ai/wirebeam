@@ -609,4 +609,68 @@ describe("Wirebeam HTTPS Tunnels", () => {
     expect(await customRes!.text()).toBe("custom-ok");
     ws.close(1000, "done");
   });
+
+  it("injects Wirebeam badge on free public HTML tunnels only and adds footer attribution on error pages", async () => {
+    const owner = await loginUser("tun-badge-owner@example.com");
+    const { id: netId, netSuffix } = await createNetwork(owner.token, "Badge Net");
+    const node = await registerNode(netId, owner.token, "badge-node", 410, true);
+    const created = await apiJson<{ tunnel: TunnelRecord }>(`/v1/networks/${netId}/tunnels`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${owner.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        node_id: node.node_id,
+        target_port: 3000,
+        slug: "badge-demo",
+        access_mode: "public",
+      }),
+    });
+    expect(created.status).toBe(201);
+    const tunnelId = created.body.tunnel.id;
+    const host = `badge-demo-${netSuffix}.wirebeam.app`;
+
+    const ws = await openDeviceSocket(netId, node.device_token);
+    attachMockHttpResponder(ws, () => ({
+      status: 200,
+      headers: [["content-type", "text/html; charset=utf-8"]],
+      chunks: [btoa("<html><body><h1>Hello</h1></body></html>")],
+    }));
+
+    const pubRes = await fetchWorker(`https://${host}/`);
+    expect(pubRes.status).toBe(200);
+    expect(pubRes.headers.get("x-powered-by")).toBe("Wirebeam");
+    const pubHtml = await pubRes.text();
+    expect(pubHtml).toContain("wirebeam.io/?ref=tunnel&amp;utm_source=tunnel_badge");
+    expect(pubHtml).toContain("Wirebeam Tunnel");
+
+    // Pro-tier owner (quota > 5 GB) should not receive the floating badge
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO subscriptions (user_id, status, turn_quota_bytes, updated_at) VALUES (?, 'active', 107374182400, ?)",
+    )
+      .bind(owner.user_id, Date.now())
+      .run();
+    const proRes = await fetchWorker(`https://${host}/`);
+    expect(proRes.status).toBe(200);
+    expect(await proRes.text()).toBe("<html><body><h1>Hello</h1></body></html>");
+
+    // Custom domain should also stay badge-free
+    const { handleCustomDomainTunnelIngress } = await import("../src/tunnels");
+    await env.DB.prepare("UPDATE tunnels SET custom_hostname = 'app.badge-custom.example' WHERE id = ?")
+      .bind(tunnelId)
+      .run();
+    const customRes = await handleCustomDomainTunnelIngress(
+      new Request("https://app.badge-custom.example/"),
+      env,
+    );
+    expect(customRes).not.toBeNull();
+    expect(customRes!.headers.get("x-powered-by")).toBeNull();
+    expect(await customRes!.text()).toBe("<html><body><h1>Hello</h1></body></html>");
+    ws.close(1000, "done");
+
+    // Error page includes Powered by Wirebeam attribution
+    const notFoundRes = await fetchWorker(`https://missing-${netSuffix}.wirebeam.app/`, {
+      headers: { Accept: "text/html" },
+    });
+    expect(notFoundRes.status).toBe(404);
+    expect(await notFoundRes.text()).toContain("https://wirebeam.io/?ref=tunnel");
+  });
 });

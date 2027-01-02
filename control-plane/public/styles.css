@@ -2846,3 +2846,96 @@ tr.row-selected td {
 .nav-item.nav-item-feature.active .nav-item-feature-arrow {
   color: var(--primary, #2563eb);
 }
+
+/* VPN Seat-Tax Calculator */
+.seat-calc {
+  margin-top: 24px;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.seat-calc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.seat-calc-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.seat-calc-controls {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 24px;
+  align-items: end;
+}
+.seat-calc-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.seat-calc-slider-wrap input[type="range"] {
+  width: 100%;
+  height: 6px;
+  padding: 0;
+  accent-color: var(--accent, #2563eb);
+  cursor: pointer;
+}
+.seat-calc-tier-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.seat-calc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.seat-calc-tile {
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted, rgba(148, 163, 184, 0.06));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.seat-calc-tile.win {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.07);
+}
+.seat-calc-tile-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.seat-calc-price {
+  font-size: 1.65rem;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+.seat-calc-tile.win .seat-calc-price {
+  color: var(--accent, #2563eb);
+}
+.seat-calc-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.seat-calc-savings {
+  font-size: 1.05rem;
+  color: var(--ok-ink, #059669);
+}
+@media (max-width: 780px) {
+  .seat-calc { padding: 20px; }
+  .seat-calc-controls { grid-template-columns: 1fr; gap: 16px; }
+  .seat-calc-grid { grid-template-columns: 1fr; }
+}

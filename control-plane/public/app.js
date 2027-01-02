@@ -1102,10 +1102,28 @@ function resetAuthModal() {
   $("#auth-desc").textContent = "We'll email you a one-click sign-in link and 6-digit code. No password needed.";
 }
 
+// Capture referral attribution (?ref=...) and forward it when launching the app console.
+const WB_REF_RE = /^[a-zA-Z0-9_-]{1,48}$/;
+function getStoredRef() {
+  try {
+    const paramRef = new URLSearchParams(location.search).get("ref")?.trim() || "";
+    if (WB_REF_RE.test(paramRef)) {
+      sessionStorage.setItem("wb_ref", paramRef);
+      return paramRef;
+    }
+    const saved = sessionStorage.getItem("wb_ref") || "";
+    return WB_REF_RE.test(saved) ? saved : "";
+  } catch {
+    return "";
+  }
+}
+getStoredRef();
+
 $$("[data-open-auth]").forEach((btn) =>
   btn.addEventListener("click", () => {
     if (IS_MARKETING_HOST) {
-      location.href = "https://app.wirebeam.io/";
+      const ref = getStoredRef();
+      location.href = ref ? `https://app.wirebeam.io/?ref=${encodeURIComponent(ref)}` : "https://app.wirebeam.io/";
       return;
     }
     resetAuthModal();
@@ -1136,6 +1154,125 @@ $("#copy-cli-btn")?.addEventListener("click", async () => {
     $("#copy-cli-hint").textContent = "Copy";
   }
 });
+
+// Interactive VPN Seat-Tax Calculator
+(function initSeatTaxCalc() {
+  const root = $("#seat-tax-calc");
+  if (!root) return;
+  const rangeEl = $("#calc-users-range");
+  const numEl = $("#calc-users-input");
+  const legacyMoEl = $("#calc-legacy-mo");
+  const legacyYrEl = $("#calc-legacy-yr");
+  const ztMoEl = $("#calc-zt-mo");
+  const ztYrEl = $("#calc-zt-yr");
+  const wbMoEl = $("#calc-wb-mo");
+  const wbYrEl = $("#calc-wb-yr");
+  const wbLabelEl = $("#calc-wb-label");
+  const savingsEl = $("#calc-savings-headline");
+  const shareXEl = $("#calc-share-x");
+  const copyBtn = $("#calc-copy-btn");
+  const presetBtns = $$("[data-calc-preset]");
+  const tierBtns = $$("[data-calc-tier]");
+
+  let tier = "pro";
+  let lastSummary = "";
+
+  const fmtUsd = (n) => "$" + Math.round(n).toLocaleString("en-US");
+  const tierMeta = {
+    free: { label: "Wirebeam Free", price: 0 },
+    pro: { label: "Wirebeam Pro", price: 20 },
+    fleet: { label: "Wirebeam Fleet Ops", price: 99 },
+  };
+
+  function clampUsers(raw) {
+    const n = Number.parseInt(String(raw), 10);
+    if (!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(5000, n);
+  }
+
+  function render(users) {
+    const u = clampUsers(users);
+    if (rangeEl) rangeEl.value = String(Math.min(500, u));
+    if (numEl && document.activeElement !== numEl) numEl.value = String(u);
+
+    presetBtns.forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.calcPreset) === u);
+    });
+    tierBtns.forEach((b) => {
+      b.classList.toggle("active", b.dataset.calcTier === tier);
+    });
+
+    const meta = tierMeta[tier] || tierMeta.pro;
+    const legacyMo = u * 8;
+    const ztMo = u * 10;
+    const wbMo = meta.price;
+    const savingsYr = Math.max(0, legacyMo * 12 - wbMo * 12);
+
+    if (legacyMoEl) legacyMoEl.textContent = `${fmtUsd(legacyMo)}/mo`;
+    if (legacyYrEl) legacyYrEl.textContent = `${fmtUsd(legacyMo * 12)} / year`;
+    if (ztMoEl) ztMoEl.textContent = `${fmtUsd(ztMo)}/mo`;
+    if (ztYrEl) ztYrEl.textContent = `${fmtUsd(ztMo * 12)} / year`;
+    if (wbLabelEl) wbLabelEl.textContent = meta.label;
+    if (wbMoEl) wbMoEl.textContent = `${fmtUsd(wbMo)}/mo`;
+    if (wbYrEl) wbYrEl.textContent = `${fmtUsd(wbMo * 12)} / year`;
+
+    if (savingsEl) {
+      savingsEl.textContent = savingsYr > 0
+        ? `Save ${fmtUsd(savingsYr)}/year vs. legacy mesh VPNs`
+        : "Same monthly cost — plus unlimited devices, tunnels & AI";
+    }
+
+    const shareText = savingsYr > 0
+      ? `For a ${u}-person team, legacy per-seat mesh VPNs cost ${fmtUsd(legacyMo * 12)}/yr. ${meta.label} is ${fmtUsd(wbMo * 12)}/yr flat — saving ${fmtUsd(savingsYr)}/yr with unlimited devices. Calculate yours:`
+      : `Comparing Wirebeam (${fmtUsd(wbMo)}/mo flat, unlimited users & devices) against per-seat mesh VPN pricing:`;
+    lastSummary = `${shareText} https://wirebeam.io/#seat-tax-calc`;
+    if (shareXEl) {
+      const tweetUrl = new URL("https://twitter.com/intent/tweet");
+      tweetUrl.searchParams.set("text", shareText);
+      tweetUrl.searchParams.set("url", "https://wirebeam.io/#seat-tax-calc");
+      shareXEl.href = tweetUrl.toString();
+    }
+  }
+
+  rangeEl?.addEventListener("input", () => {
+    if (numEl) numEl.value = rangeEl.value;
+    render(rangeEl.value);
+  });
+  numEl?.addEventListener("input", () => render(numEl.value));
+  numEl?.addEventListener("blur", () => {
+    const u = clampUsers(numEl.value);
+    numEl.value = String(u);
+    render(u);
+  });
+  presetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const u = clampUsers(btn.dataset.calcPreset);
+      if (numEl) numEl.value = String(u);
+      render(u);
+    });
+  });
+  tierBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.calcTier;
+      if (next && tierMeta[next]) {
+        tier = next;
+        render(numEl?.value || rangeEl?.value || 25);
+      }
+    });
+  });
+  copyBtn?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(lastSummary);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy summary"; }, 1800);
+    } catch {
+      copyBtn.textContent = "Copy failed";
+      setTimeout(() => { copyBtn.textContent = "Copy summary"; }, 1800);
+    }
+  });
+
+  render(numEl?.value || 25);
+})();
 
 $("#goto-keys-btn")?.addEventListener("click", () => switchTab("keys"));
 

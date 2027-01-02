@@ -538,7 +538,7 @@ function renderTunnelError(status: number, title: string, message: string, reque
       s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     headers.set("content-type", "text/html; charset=utf-8");
     return new Response(
-      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} — Wirebeam Tunnel</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1020;color:#e5e7eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px}.card{max-width:460px;background:#111827;border:1px solid #1f2937;border-radius:14px;padding:28px}.code{color:#60a5fa;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}h1{font-size:20px;margin:8px 0 10px}p{color:#9ca3af;font-size:14px;line-height:1.5;margin:0}</style></head><body><div class="card"><div class="code">HTTP ${status}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></div></body></html>`,
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} — Wirebeam Tunnel</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1020;color:#e5e7eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px}.card{max-width:460px;background:#111827;border:1px solid #1f2937;border-radius:14px;padding:28px}.code{color:#60a5fa;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}h1{font-size:20px;margin:8px 0 10px}p{color:#9ca3af;font-size:14px;line-height:1.5;margin:0}</style></head><body><div class="card"><div class="code">HTTP ${status}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><div style="margin-top:18px;padding-top:14px;border-top:1px solid #1f2937;font-size:12px;color:#9ca3af;">Powered by <a href="https://wirebeam.io/?ref=tunnel" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:none;font-weight:600;">Wirebeam</a> &mdash; Free WireGuard mesh &amp; HTTPS tunnels &rarr;</div></div></body></html>`,
       { status, headers },
     );
   }
@@ -929,5 +929,34 @@ async function proxyTunnelRequest(
   if (noBodyStatus) {
     return new Response(null, { status: proxyRes.status, headers: resHeaders });
   }
-  return new Response(proxyRes.body, { status: proxyRes.status, headers: resHeaders });
+
+  let responseBody = proxyRes.body;
+  if (edition === "hosted" && tunnel.access_mode === "public" && !customHost) {
+    resHeaders.set("X-Powered-By", "Wirebeam");
+    const quotaBytes = tunnel.owner_turn_quota_bytes ?? FREE_LIMITS.turn_quota_bytes;
+    const isFreeTier = quotaBytes <= FREE_LIMITS.turn_quota_bytes;
+    const contentType = (resHeaders.get("content-type") ?? "").toLowerCase();
+    if (
+      isFreeTier &&
+      method === "GET" &&
+      proxyRes.status >= 200 &&
+      proxyRes.status < 300 &&
+      !resHeaders.has("content-encoding") &&
+      contentType.startsWith("text/html")
+    ) {
+      try {
+        const html = new TextDecoder().decode(proxyRes.body);
+        const closeIdx = html.toLowerCase().lastIndexOf("</body>");
+        if (closeIdx !== -1) {
+          const badge = `<a href="https://wirebeam.io/?ref=tunnel&amp;utm_source=tunnel_badge" target="_blank" rel="noopener noreferrer" style="position:fixed;right:14px;bottom:14px;z-index:2147483647;display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:999px;background:rgba(15,23,42,.92);color:#e2e8f0;border:1px solid rgba(148,163,184,.28);font:600 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-decoration:none;box-shadow:0 6px 20px rgba(0,0,0,.28);backdrop-filter:blur(8px);"><span style="color:#60a5fa;">&#9889;</span><span>Wirebeam Tunnel</span></a>`;
+          responseBody = new TextEncoder().encode(
+            `${html.slice(0, closeIdx)}${badge}${html.slice(closeIdx)}`,
+          );
+        }
+      } catch {
+        // Leave original bytes untouched if decoding fails.
+      }
+    }
+  }
+  return new Response(responseBody, { status: proxyRes.status, headers: resHeaders });
 }

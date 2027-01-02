@@ -331,6 +331,68 @@
             </div>
           </div>
 
+          <div id="seat-tax-calc" class="card seat-calc" aria-labelledby="seat-calc-title">
+            <div class="seat-calc-head">
+              <div>
+                <span class="eyebrow">VPN Seat-Tax Calculator</span>
+                <h3 id="seat-calc-title" style="margin:6px 0 4px;font-size:1.35rem;letter-spacing:-0.02em;">See how much per-seat VPN pricing costs your team.</h3>
+                <p class="muted" style="margin:0;font-size:0.9rem;">Compare annual costs for unlimited devices with zero per-seat tax.</p>
+              </div>
+              <div class="seat-calc-presets" role="group" aria-label="Team size presets">
+                <button type="button" class="chip" data-calc-preset="10">10</button>
+                <button type="button" class="chip active" data-calc-preset="25">25</button>
+                <button type="button" class="chip" data-calc-preset="50">50</button>
+                <button type="button" class="chip" data-calc-preset="100">100</button>
+                <button type="button" class="chip" data-calc-preset="250">250</button>
+              </div>
+            </div>
+
+            <div class="seat-calc-controls">
+              <div class="seat-calc-slider-wrap">
+                <div class="row between" style="gap:10px;">
+                  <label for="calc-users-range" style="font-size:0.86rem;font-weight:600;color:var(--ink);">Team size (users)</label>
+                  <input id="calc-users-input" type="number" min="1" max="5000" value="25" aria-label="Team size number of users" style="width:92px;height:36px;text-align:right;font-weight:600;" />
+                </div>
+                <input id="calc-users-range" type="range" min="1" max="500" value="25" />
+              </div>
+              <div class="seat-calc-tier-wrap">
+                <span style="font-size:0.86rem;font-weight:600;color:var(--ink);">Wirebeam tier</span>
+                <div class="chip-row" role="group" aria-label="Wirebeam tier">
+                  <button type="button" class="chip" data-calc-tier="free">Free ($0)</button>
+                  <button type="button" class="chip active" data-calc-tier="pro">Pro ($20)</button>
+                  <button type="button" class="chip" data-calc-tier="fleet">Fleet ($99)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="seat-calc-grid">
+              <div class="seat-calc-tile">
+                <span class="seat-calc-tile-label">Legacy Mesh VPN <small class="muted">($8/user/mo)</small></span>
+                <strong id="calc-legacy-mo" class="seat-calc-price">$200/mo</strong>
+                <span id="calc-legacy-yr" class="muted" style="font-size:0.82rem;">$2,400 / year</span>
+              </div>
+              <div class="seat-calc-tile">
+                <span class="seat-calc-tile-label">Zero-Trust VPN <small class="muted">($10/user/mo)</small></span>
+                <strong id="calc-zt-mo" class="seat-calc-price">$250/mo</strong>
+                <span id="calc-zt-yr" class="muted" style="font-size:0.82rem;">$3,000 / year</span>
+              </div>
+              <div class="seat-calc-tile win">
+                <span class="seat-calc-tile-label"><span id="calc-wb-label">Wirebeam Pro</span> <small class="muted">(Flat)</small></span>
+                <strong id="calc-wb-mo" class="seat-calc-price">$20/mo</strong>
+                <span id="calc-wb-yr" class="muted" style="font-size:0.82rem;">$240 / year</span>
+              </div>
+            </div>
+
+            <div class="seat-calc-bar">
+              <strong id="calc-savings-headline" class="seat-calc-savings">Save $2,160/year vs. legacy mesh VPNs</strong>
+              <div class="row gap" style="flex-wrap:wrap;">
+                <a id="calc-share-x" class="btn sm" href="https://twitter.com/intent/tweet" target="_blank" rel="noopener noreferrer">Share savings on X</a>
+                <button type="button" id="calc-copy-btn" class="btn ghost sm">Copy summary</button>
+                <button type="button" class="btn primary sm" data-open-auth="start">Start free &mdash; $0/mo</button>
+              </div>
+            </div>
+          </div>
+
           <div class="card selfhost-banner">
             <div class="stack" style="gap:4px;">
               <div class="row gap" style="flex-wrap:wrap;">
@@ -536,6 +598,9 @@
             <span class="muted">Wirebeam</span>
           </div>
           <div class="row gap" style="flex-wrap:wrap;">
+            <a href="/vs/tailscale" class="muted">vs Tailscale</a>
+            <a href="/vs/ngrok" class="muted">vs ngrok</a>
+            <a href="/vs/zerotier" class="muted">vs ZeroTier</a>
             <a href="/docs" class="muted">Docs</a>
             <a href="/security" class="muted">Security</a>
             <a href="/privacy" class="muted">Privacy</a>

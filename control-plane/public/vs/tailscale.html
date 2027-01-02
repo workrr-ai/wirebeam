@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wirebeam vs. Tailscale — Free Unlimited WireGuard Mesh (No Seat Tax)</title>
+    <meta name="description" content="Compare Wirebeam and Tailscale: ~10 MB Rust vs ~60 MB Go, $0 unlimited users vs per-seat pricing, 1-click Cloudflare self-host vs Headscale VPS, built-in HTTPS tunnels, App Gate, and zero-key AI." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="site-nav">
+      <div class="nav-inner">
+        <a href="/" class="brand"><img src="/favicon.svg" alt="" width="26" height="26" /><span>Wirebeam</span></a>
+        <nav class="nav-links">
+          <a href="/#mesh">Mesh</a>
+          <a href="/#pricing">Pricing</a>
+          <a href="/#seat-tax-calc">Calculator</a>
+          <a href="/vs/ngrok">vs ngrok</a>
+          <a href="/vs/zerotier">vs ZeroTier</a>
+          <a href="/docs">Docs</a>
+        </nav>
+        <div class="row gap">
+          <a href="https://github.com/workrr-ai/wirebeam" target="_blank" rel="noopener" class="btn ghost sm">GitHub</a>
+          <a href="https://app.wirebeam.io/?ref=vs_tailscale" class="btn primary sm">Start free</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="section" style="max-width:960px;padding-top:48px;">
+      <span class="eyebrow">Wirebeam vs. Tailscale</span>
+      <h1 class="hero-title" style="font-size:clamp(2rem,4vw,3rem);text-align:left;">Same WireGuard speed. Zero per-seat tax.</h1>
+      <p class="muted" style="font-size:1.05rem;line-height:1.6;max-width:720px;margin:0 0 28px;">
+        Wirebeam is a ~10 MB MIT open-source Rust WireGuard mesh built for teams that outgrew per-user VPN pricing, HuJSON ACL files, and bolting on separate tools for HTTPS tunnels, Worker auth, and AI API keys.
+      </p>
+
+      <div class="row gap" style="flex-wrap:wrap;margin-bottom:32px;">
+        <a href="https://app.wirebeam.io/?ref=vs_tailscale" class="btn primary lg">Start free &mdash; $0/mo</a>
+        <a href="/#seat-tax-calc" class="btn lg">Calculate your savings</a>
+      </div>
+
+      <div class="card compact-vs" style="margin-bottom:28px;">
+        <div class="table-wrap">
+          <table class="vs-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th class="vs-wb">Wirebeam</th>
+                <th>Tailscale</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Free tier users</strong></td>
+                <td class="vs-wb">Unlimited users &amp; devices ($0 forever)</td>
+                <td>3 users (100 devices)</td>
+              </tr>
+              <tr>
+                <td><strong>25-person team</strong></td>
+                <td class="vs-wb">$0 Free / $20 mo flat Pro</td>
+                <td>$150&ndash;$450/mo ($6&ndash;$18/user/mo)</td>
+              </tr>
+              <tr>
+                <td><strong>Client binary size</strong></td>
+                <td class="vs-wb">~10 MB Rust</td>
+                <td>~40&ndash;80 MB Go</td>
+              </tr>
+              <tr>
+                <td><strong>Access rules (ACLs)</strong></td>
+                <td class="vs-wb">Visual point-and-click + Default-Deny</td>
+                <td>HuJSON policy files</td>
+              </tr>
+              <tr>
+                <td><strong>Self-hosting</strong></td>
+                <td class="vs-wb">1-click Cloudflare Workers (MIT)</td>
+                <td>Separate Headscale VPS to maintain</td>
+              </tr>
+              <tr>
+                <td><strong>HTTPS Tunnels</strong></td>
+                <td class="vs-wb">Private &amp; public + custom domains</td>
+                <td>Public Funnel only</td>
+              </tr>
+              <tr>
+                <td><strong>App Gate (Workers &amp; OIDC)</strong></td>
+                <td class="vs-wb">Built-in live VPN device attestation</td>
+                <td>External IdP / Access required</td>
+              </tr>
+              <tr>
+                <td><strong>Zero-Key AI Gateway</strong></td>
+                <td class="vs-wb">65 models, mesh-only, tag spend caps</td>
+                <td>Not included</td>
+              </tr>
+              <tr>
+                <td><strong>Bulk management &amp; provisioning</strong></td>
+                <td class="vs-wb">Bulk ops (Free) + CSV, IPAM &amp; 8-target IaC/MDM ($99/mo flat Fleet)</td>
+                <td>Per-seat Enterprise pricing</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="evo-grid" style="margin-bottom:28px;">
+        <article class="card evo-card">
+          <h3>Switch in 60 seconds</h3>
+          <p>Runs cleanly alongside existing VPNs on <code>10.13.0.0/16</code> so you can migrate device by device with zero downtime.</p>
+        </article>
+        <article class="card evo-card">
+          <h3>1-click MIT self-hosting</h3>
+          <p>Deploy the entire control plane onto your own Cloudflare account in one command&mdash;no VPS patching or cert renewals.</p>
+        </article>
+      </div>
+
+      <div class="dark-code-card" style="margin-bottom:28px;">
+        <div class="term-comment"># Install the ~10 MB Rust client and connect</div>
+        <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/install.sh | sh</div>
+        <div><span class="term-prompt">$</span> wirebeam up</div>
+        <div class="term-ok">&#10003; Connected to WireGuard mesh &middot; 10.13.0.0/16 &middot; Direct P2P</div>
+        <div class="term-spacer"></div>
+        <div class="term-comment"># Share localhost privately to your team (zero config)</div>
+        <div><span class="term-prompt">$</span> wirebeam share 3000 --slug preview</div>
+        <div class="term-ok">&#10003; <span class="term-cyan">https://preview-myteam.wirebeam.app</span></div>
+      </div>
+
+      <div class="card row between" style="flex-wrap:wrap;gap:16px;align-items:center;">
+        <div>
+          <strong style="font-size:1.05rem;">Ready to drop the per-seat VPN tax?</strong>
+          <p class="muted" style="margin:4px 0 0;">Unlimited users, unlimited devices, and ~95% direct P2P traffic free forever.</p>
+        </div>
+        <div class="row gap" style="flex-wrap:wrap;">
+          <a href="/#seat-tax-calc" class="btn">Seat-Tax Calculator</a>
+          <a href="https://app.wirebeam.io/?ref=vs_tailscale" class="btn primary">Start free</a>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="nav-inner">
+        <span class="muted">Wirebeam &middot; <a href="mailto:support@wirebeam.io">support@wirebeam.io</a></span>
+        <div class="row gap" style="flex-wrap:wrap;">
+          <a href="/vs/ngrok" class="muted">vs ngrok</a>
+          <a href="/vs/zerotier" class="muted">vs ZeroTier</a>
+          <a href="/docs" class="muted">Docs</a>
+          <a href="/security" class="muted">Security</a>
+          <a href="/privacy" class="muted">Privacy</a>
+          <a href="/terms" class="muted">Terms</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
