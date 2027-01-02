@@ -345,7 +345,7 @@ async function bootstrap() {
       $("#plan-badge").textContent = "Self-Hosted";
       $("#plan-badge").className = "badge ok";
     } else {
-      const tierLabels = { free: "Free", paid: "Pro", fleet: "Fleet", enterprise: "Enterprise" };
+      const tierLabels = { free: "Free", paid: "Pro", fleet: "Fleet Ops", enterprise: "Enterprise" };
       const label = tierLabels[state.subscriptionTier] || "Free";
       $("#plan-badge").textContent = label;
       $("#plan-badge").className = label === "Free" ? "badge" : "badge accent";
