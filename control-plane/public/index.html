@@ -757,7 +757,7 @@
                 <p class="card-desc">Click any IP or DNS name to copy. Approve new machines and toggle optional exit nodes.</p>
               </div>
               <div class="row gap">
-                <button id="toggle-add-device-btn" class="btn primary sm">+ Add device</button>
+                <button id="toggle-add-device-btn" class="btn primary sm">+ Add Device</button>
                 <button id="refresh-devices-btn" class="btn sm">Refresh</button>
               </div>
             </div>
@@ -832,7 +832,7 @@
                     <option value="deny">Deny unmatched (Zero-Trust)</option>
                   </select>
                 </label>
-                <button type="button" id="open-rule-modal-btn" class="btn primary">+ Add Rule</button>
+                <button type="button" id="open-rule-modal-btn" class="btn primary sm">+ Add Rule</button>
               </div>
             </div>
             <div class="table-wrap">
@@ -881,7 +881,7 @@
                   <input id="egress-node-tag" placeholder="egress" maxlength="32" />
                 </label>
                 <div class="row" style="align-items:flex-end;">
-                  <button type="submit" class="btn primary">Generate Deploy Kit</button>
+                  <button type="submit" class="btn primary sm">Generate Deploy Kit</button>
                 </div>
               </form>
               <div id="egress-deploy-kit" class="hidden stack" style="gap:10px;"></div>
@@ -908,7 +908,7 @@
                 <h3>Scoped CIDR Routes</h3>
                 <p class="card-desc">Route specific destination CIDRs through a fixed exit IP.</p>
               </div>
-              <button type="button" id="open-egress-route-btn" class="btn sm">+ Add Route</button>
+              <button type="button" id="open-egress-route-btn" class="btn primary sm">+ Add Route</button>
             </div>
             <div class="table-wrap">
               <table>
@@ -986,7 +986,7 @@
                 </label>
                 <div id="pro-tunnel-custom-slot" style="display:contents"></div>
                 <div class="row" style="align-items:flex-end;">
-                  <button type="submit" class="btn primary">Create Tunnel</button>
+                  <button type="submit" class="btn primary sm">Create Tunnel</button>
                 </div>
                 <div id="tunnel-slug-preview" class="caption muted" style="grid-column: 1 / -1;">Scoped automatically to your network.</div>
               </form>
@@ -1384,7 +1384,7 @@
         <input id="switch-network-search" type="search" placeholder="Filter networks..." class="hidden" autocomplete="off" />
         <div id="switch-network-list" class="net-switch-list" role="listbox" aria-label="Networks"></div>
         <div class="row between" style="margin-top:6px;">
-          <button type="button" id="switch-modal-new-btn" class="btn sm">+ New network</button>
+          <button type="button" id="switch-modal-new-btn" class="btn primary sm">+ New Network</button>
         </div>
       </div>
     </dialog>
@@ -1408,7 +1408,7 @@
           <input id="net-cidr" placeholder="Auto (non-overlapping)" autocomplete="off" spellcheck="false" />
         </label>
         <div class="row gap end" style="margin-top:6px;">
-          <button type="submit" class="btn primary">Create network</button>
+          <button type="submit" class="btn primary sm">Create network</button>
         </div>
       </form>
     </dialog>
@@ -1432,7 +1432,7 @@
           </span>
         </label>
         <div class="row gap end" style="margin-top:6px;">
-          <button type="submit" id="rename-net-submit-btn" class="btn primary">Save name</button>
+          <button type="submit" id="rename-net-submit-btn" class="btn primary sm">Save name</button>
         </div>
       </form>
     </dialog>
@@ -1450,7 +1450,7 @@
           <select id="move-node-target" required></select>
         </label>
         <div class="row gap end" style="margin-top:6px;">
-          <button type="submit" id="move-node-submit-btn" class="btn primary">Move device</button>
+          <button type="submit" id="move-node-submit-btn" class="btn primary sm">Move device</button>
         </div>
       </form>
     </dialog>
