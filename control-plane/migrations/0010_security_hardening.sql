@@ -1,0 +1,1 @@
+ALTER TABLE magic_links ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;

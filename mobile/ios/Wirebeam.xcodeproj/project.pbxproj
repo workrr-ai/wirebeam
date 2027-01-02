@@ -1,0 +1,470 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		2862908F28BC0C2397628975 /* WirebeamApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66ADD6E1442F3972026E691B /* WirebeamApp.swift */; };
+		30E784C51F802A361E994C4B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D161A42D5D8618DAD8EEFB8 /* ContentView.swift */; };
+		555478143423FC59687A6E59 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = F678D93C4172ACAA9762E855 /* PacketTunnelProvider.swift */; };
+		6B0075AE2390E02D1A0E2411 /* WirebeamFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B7031EF80A44C1B8EC737841 /* WirebeamFFI.xcframework */; };
+		90F619624ED11CDD78775F6B /* WirebeamFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B7031EF80A44C1B8EC737841 /* WirebeamFFI.xcframework */; };
+		B3EEE555C1567268F654E5F2 /* PacketTunnelExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B573A9C46422CF49640179A4 /* PacketTunnelExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E4EB9BAFD298E3289243F867 /* WirebeamStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A0533F2E4C281EBBFD63AEB /* WirebeamStore.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5598D50D62DF78D17F4AB5AF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C6621049470084F014C0547C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6ED15B320E280979047C6A45;
+			remoteInfo = PacketTunnelExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		7EE19BFE5CC1321F11338957 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B3EEE555C1567268F654E5F2 /* PacketTunnelExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		1BE81EB8E76176DFB20974BF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		1F4A4FB77BB2E69870A9C9E1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		6618D3433EE1598C3F32C4C6 /* Wirebeam.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Wirebeam.entitlements; sourceTree = "<group>"; };
+		66ADD6E1442F3972026E691B /* WirebeamApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirebeamApp.swift; sourceTree = "<group>"; };
+		7A0533F2E4C281EBBFD63AEB /* WirebeamStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirebeamStore.swift; sourceTree = "<group>"; };
+		7D161A42D5D8618DAD8EEFB8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		9B7F05E99FE40DDCAB11227C /* PacketTunnelExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PacketTunnelExtension.entitlements; sourceTree = "<group>"; };
+		B573A9C46422CF49640179A4 /* PacketTunnelExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PacketTunnelExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B7031EF80A44C1B8EC737841 /* WirebeamFFI.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = WirebeamFFI.xcframework; path = ../../packaging/apple/build/WirebeamFFI.xcframework; sourceTree = "<group>"; };
+		F5618A26B1C46F69A7D6BC0D /* Wirebeam.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Wirebeam.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F678D93C4172ACAA9762E855 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		23980F73365E48A642B60D42 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6B0075AE2390E02D1A0E2411 /* WirebeamFFI.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2E1345DFECBFF05A259CC9E3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				90F619624ED11CDD78775F6B /* WirebeamFFI.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		242523264BAB0DB7B8606FEE = {
+			isa = PBXGroup;
+			children = (
+				EC713C1909F121CCF6262E06 /* PacketTunnelExtension */,
+				EC2EAAB97C227372323B52EC /* WirebeamApp */,
+				62C080261593774FDAC3EAB2 /* Frameworks */,
+				9BA1EE089A2C4944E966C893 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		62C080261593774FDAC3EAB2 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B7031EF80A44C1B8EC737841 /* WirebeamFFI.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		9BA1EE089A2C4944E966C893 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B573A9C46422CF49640179A4 /* PacketTunnelExtension.appex */,
+				F5618A26B1C46F69A7D6BC0D /* Wirebeam.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EC2EAAB97C227372323B52EC /* WirebeamApp */ = {
+			isa = PBXGroup;
+			children = (
+				7D161A42D5D8618DAD8EEFB8 /* ContentView.swift */,
+				1BE81EB8E76176DFB20974BF /* Info.plist */,
+				6618D3433EE1598C3F32C4C6 /* Wirebeam.entitlements */,
+				66ADD6E1442F3972026E691B /* WirebeamApp.swift */,
+				7A0533F2E4C281EBBFD63AEB /* WirebeamStore.swift */,
+			);
+			path = WirebeamApp;
+			sourceTree = "<group>";
+		};
+		EC713C1909F121CCF6262E06 /* PacketTunnelExtension */ = {
+			isa = PBXGroup;
+			children = (
+				1F4A4FB77BB2E69870A9C9E1 /* Info.plist */,
+				9B7F05E99FE40DDCAB11227C /* PacketTunnelExtension.entitlements */,
+				F678D93C4172ACAA9762E855 /* PacketTunnelProvider.swift */,
+			);
+			path = PacketTunnelExtension;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		596A3E2F359AD0BAA818A8E6 /* Wirebeam */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E3F53D96B00AAE8478FEB4D5 /* Build configuration list for PBXNativeTarget "Wirebeam" */;
+			buildPhases = (
+				46425E1F2554574908D81716 /* Sources */,
+				2E1345DFECBFF05A259CC9E3 /* Frameworks */,
+				7EE19BFE5CC1321F11338957 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C7F2BDE175B464773E28AA77 /* PBXTargetDependency */,
+			);
+			name = Wirebeam;
+			packageProductDependencies = (
+			);
+			productName = Wirebeam;
+			productReference = F5618A26B1C46F69A7D6BC0D /* Wirebeam.app */;
+			productType = "com.apple.product-type.application";
+		};
+		6ED15B320E280979047C6A45 /* PacketTunnelExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 993286E3D7870D6528602DE6 /* Build configuration list for PBXNativeTarget "PacketTunnelExtension" */;
+			buildPhases = (
+				25802D5E9E28262BBB708E83 /* Sources */,
+				23980F73365E48A642B60D42 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PacketTunnelExtension;
+			packageProductDependencies = (
+			);
+			productName = PacketTunnelExtension;
+			productReference = B573A9C46422CF49640179A4 /* PacketTunnelExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		C6621049470084F014C0547C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = A2C5144D41C502773F10381A /* Build configuration list for PBXProject "Wirebeam" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 242523264BAB0DB7B8606FEE;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 9BA1EE089A2C4944E966C893 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				596A3E2F359AD0BAA818A8E6 /* Wirebeam */,
+				6ED15B320E280979047C6A45 /* PacketTunnelExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		25802D5E9E28262BBB708E83 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				555478143423FC59687A6E59 /* PacketTunnelProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		46425E1F2554574908D81716 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				30E784C51F802A361E994C4B /* ContentView.swift in Sources */,
+				2862908F28BC0C2397628975 /* WirebeamApp.swift in Sources */,
+				E4EB9BAFD298E3289243F867 /* WirebeamStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C7F2BDE175B464773E28AA77 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6ED15B320E280979047C6A45 /* PacketTunnelExtension */;
+			targetProxy = 5598D50D62DF78D17F4AB5AF /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		2A44DB5952BED76584B30A77 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PacketTunnelExtension/PacketTunnelExtension.entitlements;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../../packaging/apple/build\"",
+				);
+				INFOPLIST_FILE = PacketTunnelExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.wirebeam.app.tunnel;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		75B266CD0E06F8EF9BFADF5D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WirebeamApp/Wirebeam.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../../packaging/apple/build\"",
+				);
+				INFOPLIST_FILE = WirebeamApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.wirebeam.app;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		7AE8A46794EBCE25C75EB861 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.2.11;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+		B1AA25158990869AFE8A5A71 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.2.11;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Release;
+		};
+		DB7C8232B33A6622ED4D5C31 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PacketTunnelExtension/PacketTunnelExtension.entitlements;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../../packaging/apple/build\"",
+				);
+				INFOPLIST_FILE = PacketTunnelExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.wirebeam.app.tunnel;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		EEE7EF53ACEE8438DB2A3C55 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WirebeamApp/Wirebeam.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"../../packaging/apple/build\"",
+				);
+				INFOPLIST_FILE = WirebeamApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.wirebeam.app;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		993286E3D7870D6528602DE6 /* Build configuration list for PBXNativeTarget "PacketTunnelExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DB7C8232B33A6622ED4D5C31 /* Debug */,
+				2A44DB5952BED76584B30A77 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A2C5144D41C502773F10381A /* Build configuration list for PBXProject "Wirebeam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7AE8A46794EBCE25C75EB861 /* Debug */,
+				B1AA25158990869AFE8A5A71 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E3F53D96B00AAE8478FEB4D5 /* Build configuration list for PBXNativeTarget "Wirebeam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				75B266CD0E06F8EF9BFADF5D /* Debug */,
+				EEE7EF53ACEE8438DB2A3C55 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = C6621049470084F014C0547C /* Project object */;
+}

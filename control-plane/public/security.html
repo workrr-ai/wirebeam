@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Security &amp; Zero-Knowledge Architecture — Wirebeam</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="site-nav">
+      <div class="nav-inner">
+        <a href="/" class="brand"><img src="/favicon.svg" alt="" width="26" height="26" /><span>Wirebeam</span></a>
+        <nav class="nav-links"><a href="/docs">Docs</a><a href="/security">Security</a><a href="/#pricing">Pricing</a></nav>
+        <a href="https://app.wirebeam.io" class="btn primary sm">Open Console</a>
+      </div>
+    </header>
+    <main class="section" style="max-width:860px;padding-top:48px;">
+      <span class="eyebrow">Trust &amp; Architecture</span>
+      <h1 class="hero-title" style="font-size:2.4rem;text-align:left;">Zero-knowledge by construction.</h1>
+      <div class="stack gap-lg">
+        <section class="card stack">
+          <h3>Private Keys Never Leave Your Device</h3>
+          <p class="muted">Curve25519 keypairs are generated locally inside the Rust client (<code>x25519-dalek</code> + <code>zeroize</code> on drop). Private keys are stored as <code>0600</code> files inside <code>0700</code> directories on desktop CLI/daemon (the iOS app uses Apple Keychain) and are never transmitted to Wirebeam servers or AI models.</p>
+        </section>
+        <section class="card stack">
+          <h3>End-to-End Encrypted WireGuard &amp; Ciphertext-Only Relay</h3>
+          <p class="muted">All peer traffic uses WireGuard via Cloudflare's audited <code>boringtun</code> implementation. When NAT forces relay fallback via Cloudflare Realtime TURN, relays only see opaque encrypted WireGuard ciphertext — never plaintext packets or DNS payloads.</p>
+        </section>
+        <section class="card stack">
+          <h3>Deterministic Enforcement &amp; Default-Deny Zero-Trust</h3>
+          <p class="muted">Runtime packet filtering in Rust (<code>filter.rs</code>) is 100% deterministic with stateful bidirectional conntrack, IPv4 fragment rejection, strict cryptokey routing, and optional network-wide <strong>Default-Deny</strong> policy. No LLM ever sits on the data plane.</p>
+        </section>
+        <section class="card stack">
+          <h3>Wirebeam AI Trust Boundary</h3>
+          <p class="muted">Wirebeam AI (<code>http://ai.&lt;network&gt;.wirebeam.io/v1</code>) is opt-in and off by default. It resolves exclusively over private BeamDNS (never public DNS) to the local daemon proxy, which rejects non-local peers, strips caller <code>Authorization</code>/<code>Host</code> headers, and attaches only the device JWT—no API keys on disk. While WireGuard P2P tunnels remain zero-knowledge, prompts explicitly sent to <code>ai.&lt;network&gt;.wirebeam.io</code> are processed by Cloudflare Workers AI and Cloudflare AI Gateway (not used to train models) under default-deny Tag AI Policies, per-model RPM isolation, and prepaid spend caps.</p>
+        </section>
+        <section class="card stack">
+          <h3>HTTPS Tunnel Isolation &amp; BYOC Encryption</h3>
+          <p class="muted">Cloudflare-edge HTTPS Tunnels (<code>*.wirebeam.app</code> / <code>*.wirebeam.dev</code>) are private to network members by default, enforce loopback or mesh-CIDR target validation to prevent SSRF, and strip Wirebeam's <code>__Host-wb_tunnel</code> auth cookie before forwarding upstream. Bring-Your-Own Cloudflare (BYOC) API tokens for Wirebeam AI are encrypted at rest with AES-256-GCM + AAD (<code>BYOC_ENCRYPTION_KEY</code>).</p>
+        </section>
+        <section class="card stack">
+          <h3>SSO Apps (OIDC &amp; Device Gate) &amp; Alert Webhooks</h3>
+          <p class="muted">OIDC apps sign tokens with <code>ES256</code>, enforce PKCE <code>S256</code>, and attest desktop devices through a loopback-only daemon listener (<code>127.0.0.1:41823</code>). Alert webhooks require <code>https://</code> and block private, loopback, link-local, CGNAT, and multicast IPv4 targets.</p>
+        </section>
+        <section class="card stack">
+          <h3>Signed Auto-Updates (Ed25519)</h3>
+          <p class="muted">Release manifests carry per-target Ed25519 signatures pinned into <code>wirebeam</code>, <code>wirebeam-daemon</code>, and <code>Wirebeam.app</code>. All clients enforce HTTPS, SHA-256 verification, fail-closed signature checks, and archive path-traversal protection before installing updates.</p>
+        </section>
+        <section class="card stack">
+          <h3>Instant Team Offboarding</h3>
+          <p class="muted">Removing a team member immediately deletes all of their registered nodes from the network's Durable Object and terminates active control-plane WebSockets.</p>
+        </section>
+        <section class="card stack">
+          <h3>Vulnerability Disclosure</h3>
+          <p class="muted">Report security issues responsibly to <a href="mailto:security@wirebeam.io"><code>security@wirebeam.io</code></a>.</p>
+        </section>
+      </div>
+    </main>
+    <footer class="site-footer"><div class="nav-inner"><span class="muted">Wirebeam · <a href="mailto:security@wirebeam.io">security@wirebeam.io</a></span><div class="row gap"><a href="/privacy" class="muted">Privacy</a><a href="/terms" class="muted">Terms</a></div></div></footer>
+  </body>
+</html>

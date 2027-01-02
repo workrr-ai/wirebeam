@@ -1,0 +1,1 @@
+ALTER TABLE networks ADD COLUMN magic_dns_enabled INTEGER NOT NULL DEFAULT 1;

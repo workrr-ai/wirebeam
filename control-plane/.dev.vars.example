@@ -1,0 +1,3 @@
+JWT_SECRET=dev-local-jwt-secret-change-me
+STRIPE_SECRET_KEY=sk_test_xxx
+STRIPE_WEBHOOK_SECRET=whsec_xxx

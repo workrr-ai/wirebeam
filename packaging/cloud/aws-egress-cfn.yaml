@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Wirebeam 1-Click Static Egress Node (EC2 + Dedicated Elastic IP)
+
+Parameters:
+  WirebeamJoinToken:
+    Type: String
+    NoEcho: true
+    AllowedPattern: "^[A-Za-z0-9._-]+$"
+    ConstraintDescription: Must contain only letters, digits, dots, underscores, or hyphens.
+    Description: Single-use exit-node setup token (wb_join_...) from Wirebeam Dashboard -> Static Egress
+  WirebeamBaseUrl:
+    Type: String
+    Default: https://wirebeam.io
+    AllowedPattern: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/.*)?$"
+    ConstraintDescription: Must be a valid HTTPS URL (e.g. https://wirebeam.io).
+    Description: Wirebeam control plane base URL (change if self-hosted)
+  InstanceType:
+    Type: String
+    Default: t4g.nano
+    AllowedValues:
+      - t4g.nano
+      - t4g.micro
+      - t3.nano
+      - t3.micro
+    Description: EC2 instance type (t4g.nano ARM64 is cheapest ~$6.70/mo incl. public IPv4 Elastic IP)
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+    Description: Latest Ubuntu 24.04 LTS AMI (use amd64 path if picking t3.*)
+
+Resources:
+  EgressSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Wirebeam static egress node (outbound allowed, optional WireGuard UDP 51820)
+      SecurityGroupIngress:
+        - IpProtocol: udp
+          FromPort: 51820
+          ToPort: 51820
+          CidrIp: 0.0.0.0/0
+          Description: Optional direct WireGuard P2P
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  EgressInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref AmiId
+      SecurityGroupIds:
+        - !Ref EgressSecurityGroup
+      SourceDestCheck: false
+      Tags:
+        - Key: Name
+          Value: wirebeam-static-egress
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          export WIREBEAM_BASE_URL="${WirebeamBaseUrl}"
+          curl -fsSL "${WirebeamBaseUrl}/exit.sh" | sh -s -- "${WirebeamJoinToken}"
+
+  EgressElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref EgressInstance
+      Tags:
+        - Key: Name
+          Value: wirebeam-static-egress-ip
+
+Outputs:
+  StaticEgressIP:
+    Description: Dedicated static IPv4 to allowlist in downstream APIs, databases, and firewalls
+    Value: !Ref EgressElasticIp
+  InstanceId:
+    Description: EC2 Instance ID running Wirebeam exit node
+    Value: !Ref EgressInstance

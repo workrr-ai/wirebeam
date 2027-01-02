@@ -1,0 +1,2351 @@
+use crate::ai_proxy::{resolve_ai_bind_addr, run_ai_proxy_on_listener};
+use crate::dns::{apply_ai_split_dns, apply_split_dns, cleanup_ai_split_dns, cleanup_split_dns};
+use crate::routes::{
+    apply_exit_node_routes, apply_mesh_routes, apply_scoped_egress_route, cidrs_overlap,
+    cidr_contains, cleanup_exit_node_routes, cleanup_mesh_routes, cleanup_scoped_egress_route,
+    disable_exit_node_nat, enable_exit_node_nat, parse_ipv4_cidr,
+};
+use crate::tun_device::TunConfig;
+use boringtun::noise::TunnResult;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::net::UdpSocket;
+use tokio::sync::{mpsc, RwLock};
+use wirebeam_core::config::DeviceConfig;
+use wirebeam_core::control::{run_control_loop_full, AttestResponsePayload, ControlCommand, NodeMovedPayload, TunnelInboundEvent, TurnCredsResponsePayload};
+use wirebeam_core::filter::{evaluate_rules_with_default, ConntrackTable, PacketMeta};
+use wirebeam_core::ice::{
+    birthday_spray_targets, build_endpoint_list_with_mapped, build_stun_binding_request,
+    classify_nat_type, discover_local_endpoints_dual, hard_nat_spray_targets, parse_endpoints,
+    parse_stun_binding_response, probe_nat_and_endpoints, random_stun_tx_id, FallbackTracker,
+    BIRTHDAY_SPRAY_COUNT, SEQUENTIAL_SPRAY_RADIUS,
+};
+use wirebeam_core::packet::parse_ipv4_meta;
+use wirebeam_core::portmap::{discover_port_mapping, PortMapping};
+use wirebeam_core::state::{EgressRoute, MeshState, NatType, PathMode, PeerInfo, PeerStats, RuleAction};
+use wirebeam_core::turn::TurnSession;
+use wirebeam_core::wg::PeerTunnel;
+use wirebeam_core::{CLOUDFLARE_STUN_SERVER, SECONDARY_STUN_SERVER};
+
+const IFACE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const STUN_REPROBE_INTERVAL: Duration = Duration::from_secs(20);
+const PORTMAP_REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const RELAY_TO_DIRECT_PROBE_INTERVAL: Duration = Duration::from_secs(10);
+const HARD_NAT_SPRAY_RADIUS: u16 = 4;
+const BIRTHDAY_SPRAY_INTERVAL: Duration = Duration::from_secs(15);
+const BIRTHDAY_SPRAY_MAX_ROUNDS: u8 = 3;
+const BIRTHDAY_SPRAY_BATCH_SIZE: usize = 32;
+const BIRTHDAY_SPRAY_BATCH_DELAY: Duration = Duration::from_millis(15);
+const BIRTHDAY_SRC_SOCKETS: usize = 32;
+const TURN_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+
+struct ActivePeer {
+    info: PeerInfo,
+    tunnel: PeerTunnel,
+    local_index: u32,
+    endpoint: Option<SocketAddr>,
+    relay_peer_addr: Option<SocketAddr>,
+    candidates: Vec<SocketAddr>,
+    birthday_socket: Option<Arc<UdpSocket>>,
+    birthday_reader: Option<tokio::task::JoinHandle<()>>,
+    tracker: FallbackTracker,
+    handshake_ok: bool,
+    use_relay: bool,
+    last_handshake_attempt: Option<Instant>,
+    last_direct_probe: Option<Instant>,
+    last_birthday_spray: Option<Instant>,
+    birthday_spray_rounds: u8,
+    relay_tx_bytes: u64,
+    relay_rx_bytes: u64,
+}
+
+impl ActivePeer {
+    fn clear_birthday_socket(&mut self) {
+        self.birthday_socket = None;
+        if let Some(handle) = self.birthday_reader.take() {
+            handle.abort();
+        }
+    }
+}
+
+struct BirthdayWin {
+    peer_id: String,
+    socket: Arc<UdpSocket>,
+    src: SocketAddr,
+    pkt: Vec<u8>,
+}
+
+struct BirthdayPacket {
+    peer_id: String,
+    src: SocketAddr,
+    pkt: Vec<u8>,
+}
+
+/// Extracts the WireGuard `receiver_index` from Handshake Response (type 2) or Transport Data (type 4).
+fn wg_receiver_index(pkt: &[u8]) -> Option<u32> {
+    if pkt.len() < 8 {
+        return None;
+    }
+    match pkt[0] {
+        2 if pkt.len() >= 92 => Some(u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]])),
+        4 if pkt.len() >= 32 => Some(u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]])),
+        _ => None,
+    }
+}
+
+/// O(1) lookup for an incoming UDP datagram using sender `SocketAddr` first, then WireGuard receiver index.
+fn lookup_candidate_peer_id(
+    src: SocketAddr,
+    pkt: &[u8],
+    addr_to_peer: &HashMap<SocketAddr, String>,
+    wg_index_to_peer: &HashMap<u32, String>,
+) -> Option<String> {
+    if let Some(id) = addr_to_peer.get(&src) {
+        return Some(id.clone());
+    }
+    if let Some(idx) = wg_receiver_index(pkt) {
+        if let Some(id) = wg_index_to_peer.get(&idx) {
+            return Some(id.clone());
+        }
+    }
+    None
+}
+
+fn is_private_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    (o[0] == 192 && o[1] == 168) || o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1]))
+}
+
+async fn send_udp(
+    udp4: &UdpSocket,
+    udp6: Option<&UdpSocket>,
+    data: &[u8],
+    addr: SocketAddr,
+) -> std::io::Result<usize> {
+    if addr.is_ipv6() {
+        if let Some(s6) = udp6 {
+            return s6.send_to(data, addr).await;
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "IPv6 UDP socket unavailable",
+        ));
+    }
+    udp4.send_to(data, addr).await
+}
+
+async fn send_direct_with_spray(
+    udp4: &UdpSocket,
+    udp6: Option<&UdpSocket>,
+    data: &[u8],
+    candidates: &[SocketAddr],
+    spray_hard_nat: bool,
+) -> u64 {
+    let mut sent_bytes = 0u64;
+    let pkt_len = data.len() as u64;
+    for addr in candidates {
+        if send_udp(udp4, udp6, data, *addr).await.is_ok() {
+            sent_bytes += pkt_len;
+        }
+    }
+    if spray_hard_nat {
+        if let Some(first_wan) = candidates
+            .iter()
+            .copied()
+            .find(|a| !a.ip().is_loopback() && a.is_ipv4())
+        {
+            for target in hard_nat_spray_targets(first_wan, HARD_NAT_SPRAY_RADIUS) {
+                if udp4.send_to(data, target).await.is_ok() {
+                    sent_bytes += pkt_len;
+                }
+            }
+        }
+    }
+    sent_bytes
+}
+
+fn spawn_birthday_spray(
+    udp4: Arc<UdpSocket>,
+    target_wan: SocketAddr,
+    payload: Vec<u8>,
+) {
+    let targets = birthday_spray_targets(target_wan, BIRTHDAY_SPRAY_COUNT, SEQUENTIAL_SPRAY_RADIUS);
+    if targets.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        for chunk in targets.chunks(BIRTHDAY_SPRAY_BATCH_SIZE) {
+            for addr in chunk {
+                let _ = udp4.send_to(&payload, *addr).await;
+            }
+            tokio::time::sleep(BIRTHDAY_SPRAY_BATCH_DELAY).await;
+        }
+    });
+}
+
+fn spawn_birthday_source_sockets(
+    peer_id: String,
+    target_wan: SocketAddr,
+    payload: Vec<u8>,
+    win_tx: mpsc::Sender<BirthdayWin>,
+) {
+    tokio::spawn(async move {
+        let mut socks = Vec::with_capacity(BIRTHDAY_SRC_SOCKETS);
+        for _ in 0..BIRTHDAY_SRC_SOCKETS {
+            match UdpSocket::bind("0.0.0.0:0").await {
+                Ok(s) => {
+                    let s = Arc::new(s);
+                    let _ = s.send_to(&payload, target_wan).await;
+                    socks.push(s);
+                }
+                // Gracefully stop if OS fd limit (EMFILE) is reached.
+                Err(_) => break,
+            }
+        }
+        for sock in socks {
+            let pid = peer_id.clone();
+            let tx = win_tx.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 2048];
+                if let Ok(Ok((n, src))) =
+                    tokio::time::timeout(Duration::from_millis(1500), sock.recv_from(&mut buf)).await
+                {
+                    if n >= 32 {
+                        let _ = tx
+                            .send(BirthdayWin {
+                                peer_id: pid,
+                                socket: sock,
+                                src,
+                                pkt: buf[..n].to_vec(),
+                            })
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn spawn_portmap_probe(
+    local_port: u16,
+    self_ip: Ipv4Addr,
+    tx: mpsc::Sender<Option<PortMapping>>,
+) {
+    tokio::spawn(async move {
+        let res = discover_port_mapping(local_port, self_ip).await;
+        let _ = tx.send(res).await;
+    });
+}
+
+fn pick_relay_target(ap: &ActivePeer) -> Option<SocketAddr> {
+    if let Some(addr) = ap.relay_peer_addr {
+        return Some(addr);
+    }
+    // Fallback only for older peers that do not yet publish tagged `relay:` endpoints.
+    ap.candidates
+        .iter()
+        .copied()
+        .find(|a| match a.ip() {
+            IpAddr::V4(v4) => !v4.is_loopback() && !is_private_v4(v4),
+            IpAddr::V6(v6) => !v6.is_loopback(),
+        })
+        .or_else(|| ap.candidates.iter().copied().find(|a| !a.ip().is_loopback()))
+}
+
+async fn send_relayed(
+    ap: &mut ActivePeer,
+    data: &[u8],
+    turn_session: &mut Option<TurnSession>,
+) -> bool {
+    if let Some(ts) = turn_session.as_mut() {
+        if let Some(target) = pick_relay_target(ap) {
+            if ts.send_to_peer(target, data).await.is_ok() {
+                // QR-04: tx_bytes is already tracked by PeerTunnel::encapsulate; do not double-count.
+                ap.relay_tx_bytes += data.len() as u64;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Collects `/32` bypass host routes for exit-node client routing.
+/// Uses `turn_server_addr` (NOT `relayed_addr`) and strictly the active selected peer endpoint IP
+/// so peers cannot inject arbitrary public IPs into the host routing table.
+pub(crate) fn collect_exit_node_bypass_ips(
+    control_bypass_ips: &[Ipv4Addr],
+    selected_endpoint: Option<SocketAddr>,
+    turn_server_addr: Option<SocketAddr>,
+) -> Vec<Ipv4Addr> {
+    let mut bypass = control_bypass_ips.to_vec();
+    if let Some(addr) = selected_endpoint {
+        if let IpAddr::V4(v4) = addr.ip() {
+            bypass.push(v4);
+        }
+    }
+    if let Some(ts_addr) = turn_server_addr {
+        if let IpAddr::V4(v4) = ts_addr.ip() {
+            bypass.push(v4);
+        }
+    }
+    bypass
+}
+
+/// Evicts peers that were removed from `snapshot` (or are no longer approved) across all engine maps.
+fn evict_stale_peers(
+    snapshot: &[PeerInfo],
+    peers: &mut HashMap<String, ActivePeer>,
+    wg_index_to_peer: &mut HashMap<u32, String>,
+    addr_to_peer: &mut HashMap<SocketAddr, String>,
+    stats: &mut HashMap<String, PeerStats>,
+) {
+    let approved_ids: std::collections::HashSet<&str> = snapshot
+        .iter()
+        .filter(|p| p.approved)
+        .map(|p| p.id.as_str())
+        .collect();
+    let stale_ids: Vec<String> = peers
+        .keys()
+        .filter(|id| !approved_ids.contains(id.as_str()))
+        .cloned()
+        .collect();
+    for id in stale_ids {
+        if let Some(mut removed) = peers.remove(&id) {
+            removed.clear_birthday_socket();
+            wg_index_to_peer.remove(&removed.local_index);
+            addr_to_peer.retain(|_, v| v != &id);
+        }
+        stats.remove(&id);
+    }
+    stats.retain(|id, _| approved_ids.contains(id.as_str()));
+}
+
+/// Selects the exit node peer ID for `dst_ip` using longest-prefix match across enabled scoped egress routes
+/// that apply to this node's `self_tags` (`src_tag == "*"` or `self_tags.contains(&r.src_tag)`).
+pub(crate) fn select_scoped_egress_peer_id(
+    routes: &[EgressRoute],
+    dst_ip: Ipv4Addr,
+    self_tags: &[String],
+) -> Option<String> {
+    routes
+        .iter()
+        .filter(|r| r.enabled && (r.src_tag == "*" || self_tags.iter().any(|t| t == &r.src_tag)))
+        .filter_map(|r| {
+            let (net, prefix) = parse_ipv4_cidr(&r.cidr)?;
+            if cidr_contains(net, prefix, dst_ip) {
+                Some((prefix, &r.exit_node_id))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(prefix, _)| *prefix)
+        .map(|(_, id)| id.clone())
+}
+
+fn is_allowed_exit_sender(
+    peer_id: &str,
+    active_exit: Option<&str>,
+    egress_routes: &[EgressRoute],
+) -> bool {
+    active_exit == Some(peer_id)
+        || egress_routes
+            .iter()
+            .any(|r| r.enabled && r.exit_node_id == peer_id)
+}
+
+fn parse_ipv4_prefix_addr(cidr: &str) -> Option<Ipv4Addr> {
+    cidr.split('/').next()?.parse::<Ipv4Addr>().ok()
+}
+
+/// Validates inbound decrypted IPv4 packets before writing them to the OS TUN device:
+/// 1. Rejects malformed packets and IPv4 fragments (prevents port-filter evasion).
+/// 2. Enforces WireGuard cryptokey routing:
+///    - Non-exit-node peers must match `meta.src_ip == peer_ipv4`.
+///    - Even the active exit node may never spoof another IP inside the local mesh `/16`.
+///    - Destination must match `self_ip`.
+/// 3. Allows stateful return traffic for locally initiated outbound flows, otherwise evaluates deterministic ACL rules.
+///    When an inbound flow is explicitly allowed by ACL rules, records it in conntrack so outbound replies pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_accept_inbound_ipv4(
+    plain: &[u8],
+    peer_ipv4: Ipv4Addr,
+    is_active_exit_node: bool,
+    self_is_exit_node: bool,
+    self_ip: Ipv4Addr,
+    peer_tags: &[String],
+    self_tags: &[String],
+    rules: &[wirebeam_core::state::AccessRule],
+    default_action: &RuleAction,
+    conntrack: Option<&mut ConntrackTable>,
+    now: Instant,
+) -> bool {
+    let Some(meta) = parse_ipv4_meta(plain) else {
+        return false;
+    };
+    if meta.is_fragment {
+        return false;
+    }
+    let src_same_mesh = meta.src_ip.octets()[0] == self_ip.octets()[0]
+        && meta.src_ip.octets()[1] == self_ip.octets()[1];
+    let dst_same_mesh = meta.dst_ip.octets()[0] == self_ip.octets()[0]
+        && meta.dst_ip.octets()[1] == self_ip.octets()[1];
+    if meta.src_ip != peer_ipv4 && (!is_active_exit_node || src_same_mesh) {
+        return false;
+    }
+    if meta.dst_ip != self_ip {
+        // Only an enabled exit node may forward internet-bound traffic from a peer,
+        // and never bounce packets toward another mesh IP, loopback, link-local/IMDS, or RFC1918.
+        let blocked_dst = dst_same_mesh
+            || meta.dst_ip.is_link_local()
+            || meta.dst_ip.is_loopback()
+            || meta.dst_ip.is_private()
+            || meta.dst_ip.is_unspecified()
+            || meta.dst_ip.is_broadcast()
+            || meta.dst_ip.is_multicast();
+        if !self_is_exit_node || meta.src_ip != peer_ipv4 || blocked_dst {
+            return false;
+        }
+        return evaluate_rules_with_default(
+            rules,
+            &PacketMeta {
+                src_tags: peer_tags,
+                dst_tags: self_tags,
+                protocol: meta.protocol,
+                dst_port: meta.dst_port,
+            },
+            default_action,
+        ) == RuleAction::Allow;
+    }
+    if let Some(ct) = conntrack {
+        if ct.is_return_traffic_checked(
+            meta.src_ip,
+            meta.dst_ip,
+            meta.protocol.clone(),
+            meta.src_port,
+            meta.dst_port,
+            meta.tcp_flags,
+            meta.icmp_type,
+            meta.icmp_id,
+            now,
+        ) {
+            return true;
+        }
+        let allowed = evaluate_rules_with_default(
+            rules,
+            &PacketMeta {
+                src_tags: peer_tags,
+                dst_tags: self_tags,
+                protocol: meta.protocol.clone(),
+                dst_port: meta.dst_port,
+            },
+            default_action,
+        ) == RuleAction::Allow;
+        if allowed {
+            // Record inbound-allowed flow so outbound replies (e.g. SYN-ACK) bypass default-deny egress rules.
+            ct.record_outbound_meta(&meta, now);
+        }
+        return allowed;
+    }
+    evaluate_rules_with_default(
+        rules,
+        &PacketMeta {
+            src_tags: peer_tags,
+            dst_tags: self_tags,
+            protocol: meta.protocol,
+            dst_port: meta.dst_port,
+        },
+        default_action,
+    ) == RuleAction::Allow
+}
+
+/// Validates outbound IPv4 packets read from the local OS TUN device:
+/// 1. Drops malformed packets and IPv4 fragments.
+/// 2. Permits stateful return traffic for inbound-allowed flows.
+/// 3. Otherwise evaluates deterministic ACL rules and records newly allowed flows in conntrack.
+pub(crate) fn should_accept_outbound_ipv4(
+    pkt: &[u8],
+    self_tags: &[String],
+    peer_tags: &[String],
+    rules: &[wirebeam_core::state::AccessRule],
+    default_action: &RuleAction,
+    conntrack: Option<&mut ConntrackTable>,
+    now: Instant,
+) -> bool {
+    let Some(meta) = parse_ipv4_meta(pkt) else {
+        return false;
+    };
+    if meta.is_fragment {
+        return false;
+    }
+    if let Some(ct) = conntrack {
+        if ct.is_return_traffic_checked(
+            meta.src_ip,
+            meta.dst_ip,
+            meta.protocol.clone(),
+            meta.src_port,
+            meta.dst_port,
+            meta.tcp_flags,
+            meta.icmp_type,
+            meta.icmp_id,
+            now,
+        ) {
+            return true;
+        }
+        let allowed = evaluate_rules_with_default(
+            rules,
+            &PacketMeta {
+                src_tags: self_tags,
+                dst_tags: peer_tags,
+                protocol: meta.protocol.clone(),
+                dst_port: meta.dst_port,
+            },
+            default_action,
+        ) == RuleAction::Allow;
+        if allowed {
+            ct.record_outbound_meta(&meta, now);
+        }
+        return allowed;
+    }
+    evaluate_rules_with_default(
+        rules,
+        &PacketMeta {
+            src_tags: self_tags,
+            dst_tags: peer_tags,
+            protocol: meta.protocol,
+            dst_port: meta.dst_port,
+        },
+        default_action,
+    ) == RuleAction::Allow
+}
+
+fn find_peer_by_ip(peers: &mut HashMap<String, ActivePeer>, dst_ip: Ipv4Addr) -> Option<&mut ActivePeer> {
+    let target = dst_ip.to_string();
+    peers.values_mut().find(|ap| {
+        ap.info.ipv4_cidr.split('/').next().unwrap_or("") == target
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_direct_rx(
+    ap: &mut ActivePeer,
+    pid: &str,
+    src: SocketAddr,
+    pkt: &[u8],
+    is_transport_data: bool,
+    now: Instant,
+    udp4: &UdpSocket,
+    udp6: Option<&UdpSocket>,
+    addr_to_peer: &mut HashMap<SocketAddr, String>,
+    wg_buf: &mut [u8],
+    conntrack: &mut ConntrackTable,
+    #[cfg(any(unix, windows))] async_tun: &mut Option<tun::AsyncDevice>,
+    state: &Arc<RwLock<MeshState>>,
+) -> bool {
+    let wire_len = pkt.len() as u64;
+    let send_sock = ap.birthday_socket.as_deref().unwrap_or(udp4);
+    match ap.tunnel.decapsulate(pkt, wg_buf) {
+        TunnResult::WriteToNetwork(resp) => {
+            let _ = send_udp(send_sock, udp6, resp, src).await;
+            ap.tunnel.tx_bytes += resp.len() as u64;
+            ap.tunnel.rx_bytes += wire_len;
+            ap.endpoint = Some(src);
+            addr_to_peer.insert(src, pid.to_string());
+            if !ap.handshake_ok || ap.use_relay {
+                println!("Direct WireGuard tunnel established with {} ({src})", ap.info.name);
+            }
+            ap.handshake_ok = true;
+            ap.use_relay = false;
+            ap.birthday_spray_rounds = 0;
+            ap.tracker.record_direct_rx(now);
+            true
+        }
+        TunnResult::WriteToTunnelV4(plain, _) => {
+            // QR-04: rx_bytes is already tracked by PeerTunnel::decapsulate; do not double-count.
+            ap.endpoint = Some(src);
+            addr_to_peer.insert(src, pid.to_string());
+            if !ap.handshake_ok || ap.use_relay {
+                println!("Direct WireGuard tunnel established with {} ({src})", ap.info.name);
+            }
+            ap.handshake_ok = true;
+            ap.use_relay = false;
+            ap.birthday_spray_rounds = 0;
+            ap.tracker.record_direct_rx(now);
+            #[cfg(any(unix, windows))]
+            if let Some(dev) = async_tun.as_mut() {
+                let (rules, default_action, self_tags, self_ip_opt, self_is_exit, active_exit, egress_routes) = {
+                    let s = state.read().await;
+                    (
+                        s.rules.clone(),
+                        s.default_action.clone(),
+                        s.self_tags.clone(),
+                        parse_ipv4_prefix_addr(&s.self_ipv4),
+                        s.self_is_exit_node,
+                        s.active_exit_node.clone(),
+                        s.egress_routes.clone(),
+                    )
+                };
+                if let (Some(peer_ip), Some(self_ip)) = (parse_ipv4_prefix_addr(&ap.info.ipv4_cidr), self_ip_opt) {
+                    let is_active_exit = is_allowed_exit_sender(pid, active_exit.as_deref(), &egress_routes);
+                    if should_accept_inbound_ipv4(
+                        plain,
+                        peer_ip,
+                        is_active_exit,
+                        self_is_exit,
+                        self_ip,
+                        &ap.info.tags,
+                        &self_tags,
+                        &rules,
+                        &default_action,
+                        Some(conntrack),
+                        now,
+                    ) {
+                        use tokio::io::AsyncWriteExt;
+                        let _ = dev.write_all(plain).await;
+                    }
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
+            let _ = (plain, state, conntrack);
+            true
+        }
+        TunnResult::WriteToTunnelV6(_, _) => {
+            // IPv6 data-plane ACL/TUN forwarding is not yet enabled; drop without altering path state.
+            false
+        }
+        TunnResult::Done => {
+            if is_transport_data {
+                ap.tracker.record_direct_rx(now);
+                if ap.use_relay {
+                    ap.endpoint = Some(src);
+                    addr_to_peer.insert(src, pid.to_string());
+                    println!("Upgraded relayed tunnel back to direct P2P with {} ({src})", ap.info.name);
+                    ap.use_relay = false;
+                    ap.birthday_spray_rounds = 0;
+                    if let TunnResult::WriteToNetwork(ka) = ap.tunnel.encapsulate(&[], wg_buf) {
+                        let _ = send_udp(send_sock, udp6, ka, src).await;
+                    }
+                    return true;
+                }
+            }
+            false
+        }
+        TunnResult::Err(_) => false,
+    }
+}
+
+fn prefix_len_to_netmask(prefix_len: u8) -> Ipv4Addr {
+    let bits: u32 = if prefix_len == 0 {
+        0
+    } else if prefix_len >= 32 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - prefix_len)
+    };
+    Ipv4Addr::from(bits)
+}
+
+/// Live mesh engine orchestrating dual-stack STUN discovery, UPnP/NAT-PMP/PCP port mapping,
+/// control-plane WebSocket sync, per-peer `boringtun` WireGuard sessions, birthday-paradox
+/// symmetric NAT traversal, optional OS TUN packet pump, multi-transport TURN (UDP/TLS 443/TCP),
+/// and bidirectional roaming (`Relay <-> Direct`).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_mesh_engine(
+    cfg: DeviceConfig,
+    state: Arc<RwLock<MeshState>>,
+    device_token: Arc<RwLock<String>>,
+    dns_addr: String,
+    dry_run: bool,
+    attest_hub: crate::attest::AttestHub,
+    iface_hint: Option<String>,
+    moved_tx: Option<mpsc::Sender<NodeMovedPayload>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let kp = cfg.load_keypair()?;
+    let udp = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+    let local_port = udp.local_addr()?.port();
+    let udp6: Option<Arc<UdpSocket>> = UdpSocket::bind("[::]:0").await.ok().map(Arc::new);
+    let local_port_v6 = udp6.as_ref().and_then(|s| s.local_addr().ok().map(|a| a.port()));
+
+    let self_ip: Ipv4Addr = cfg
+        .ipv4_cidr
+        .split('/')
+        .next()
+        .unwrap_or("10.13.0.2")
+        .parse()
+        .unwrap_or(Ipv4Addr::new(10, 13, 0, 2));
+
+    let primary_stun: Option<SocketAddr> = tokio::net::lookup_host(CLOUDFLARE_STUN_SERVER)
+        .await
+        .ok()
+        .and_then(|mut it| it.next());
+    let secondary_stun: Option<SocketAddr> = tokio::net::lookup_host(SECONDARY_STUN_SERVER)
+        .await
+        .ok()
+        .and_then(|mut it| it.next());
+
+    let (_, mut local_nat_type, mut reflexive_addr) =
+        probe_nat_and_endpoints(&udp, local_port, self_ip, primary_stun, secondary_stun).await;
+    let mut last_local_eps = discover_local_endpoints_dual(local_port, local_port_v6, self_ip);
+    let mut mapped_addr: Option<SocketAddr> = None;
+    let endpoints = build_endpoint_list_with_mapped(reflexive_addr, mapped_addr, &last_local_eps, None);
+    println!(
+        "Initial endpoints ({:?} NAT, IPv6={}): {}",
+        local_nat_type,
+        local_port_v6.is_some(),
+        endpoints.join(", ")
+    );
+
+    let mut tun_cfg = TunConfig {
+        ipv4_cidr: cfg.ipv4_cidr.clone(),
+        ..TunConfig::default()
+    };
+    if let Some(hint) = iface_hint {
+        if !hint.is_empty() {
+            tun_cfg.name = hint;
+        }
+    }
+
+    #[allow(unused_mut)]
+    let mut actual_iface = tun_cfg.name.clone();
+    let (mesh_cidr, mesh_mask_bits) = cfg
+        .cidr_prefix
+        .as_deref()
+        .and_then(|c| parse_ipv4_cidr(c).map(|(net, mask)| (format!("{}/{mask}", Ipv4Addr::from(net)), mask)))
+        .unwrap_or_else(|| {
+            (
+                format!("{}.{}.0.0/16", self_ip.octets()[0], self_ip.octets()[1]),
+                16u8,
+            )
+        });
+    #[cfg(any(unix, windows))]
+    let mut async_tun = if !dry_run {
+        let mut tcfg = tun::Configuration::default();
+        let netmask = if cfg!(target_os = "windows") {
+            prefix_len_to_netmask(mesh_mask_bits)
+        } else {
+            Ipv4Addr::new(255, 255, 255, 255)
+        };
+        tcfg.address(self_ip)
+            .netmask(netmask)
+            .mtu(tun_cfg.mtu)
+            .up();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        tcfg.tun_name(&tun_cfg.name);
+        #[cfg(target_os = "windows")]
+        if let Some(exe_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        {
+            let dll_path = exe_dir.join("wintun.dll");
+            tcfg.platform_config(move |c| {
+                c.wintun_file(dll_path);
+            });
+        }
+        match tun::create_as_async(&tcfg) {
+            Ok(dev) => {
+                use tun::AbstractDevice;
+                actual_iface = dev.tun_name().unwrap_or_else(|_| tun_cfg.name.clone());
+                println!("Opened OS TUN interface {actual_iface} for {self_ip}");
+                apply_mesh_routes(&actual_iface, &mesh_cidr, false);
+                apply_split_dns(&actual_iface, &cfg.dns_suffix, &dns_addr, false);
+                Some(dev)
+            }
+            Err(e) => {
+                eprintln!("Could not open OS TUN interface ({e}) — run wirebeam-daemon with Administrator / sudo / CAP_NET_ADMIN for real routing (or set WIREBEAM_NO_TUN=1 for dry-run). Continuing in control-only mode.");
+                None
+            }
+        }
+    } else {
+        apply_mesh_routes(&actual_iface, &mesh_cidr, true);
+        apply_split_dns(&actual_iface, &cfg.dns_suffix, &dns_addr, true);
+        None
+    };
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        apply_mesh_routes(&actual_iface, &mesh_cidr, dry_run);
+        apply_split_dns(&actual_iface, &cfg.dns_suffix, &dns_addr, dry_run);
+    }
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<ControlCommand>(512);
+    let (turn_creds_tx, mut turn_creds_rx) = mpsc::channel::<TurnCredsResponsePayload>(16);
+    let (tunnel_tx, tunnel_rx) = mpsc::channel::<TunnelInboundEvent>(64);
+    let (attest_tx, attest_rx) = mpsc::channel::<AttestResponsePayload>(32);
+    let (portmap_tx, mut portmap_rx) = mpsc::channel::<Option<PortMapping>>(8);
+    let (birthday_win_tx, mut birthday_win_rx) = mpsc::channel::<BirthdayWin>(32);
+    let (birthday_rx_tx, mut birthday_rx_rx) = mpsc::channel::<BirthdayPacket>(256);
+
+    // Kick off non-blocking PCP / NAT-PMP / UPnP port mapping probe on startup.
+    spawn_portmap_probe(local_port, self_ip, portmap_tx.clone());
+
+    let mut local_endpoints = endpoints.clone();
+    let ctrl_state = Arc::clone(&state);
+    let ctrl_cfg = cfg.clone();
+    let ctrl_cfg_path = DeviceConfig::default_path();
+    let initial_eps = endpoints.clone();
+    let ctrl_task = tokio::spawn(async move {
+        run_control_loop_full(
+            ctrl_cfg,
+            Some(ctrl_cfg_path),
+            ctrl_state,
+            initial_eps,
+            cmd_rx,
+            turn_creds_tx,
+            Some(tunnel_tx),
+            Some(attest_tx),
+            moved_tx,
+        )
+        .await;
+    });
+    let tunnel_worker_task = tokio::spawn(crate::tunnel::run_tunnel_worker(
+        tunnel_rx,
+        cmd_tx.clone(),
+        Arc::clone(&state),
+    ));
+    let (pending_attest, attest_task) = crate::attest::spawn_attest_dispatcher(attest_rx);
+    {
+        let mut hub = attest_hub.write().await;
+        hub.insert(
+            cfg.network_id.clone(),
+            crate::attest::ActiveAttest {
+                control_plane_url: cfg.control_url.clone(),
+                cmd_tx: cmd_tx.clone(),
+                pending: pending_attest,
+            },
+        );
+    }
+    let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+        endpoints: local_endpoints.clone(),
+        nat_type: local_nat_type.clone(),
+    });
+
+    type ExitRoutesState = Option<(String, Vec<Ipv4Addr>)>;
+
+    let active_dns_state = Arc::new(std::sync::Mutex::new((cfg.dns_suffix.clone(), true)));
+    let active_ai_enabled = Arc::new(std::sync::Mutex::new(false));
+    let active_ai_task = Arc::new(std::sync::Mutex::new(None::<tokio::task::JoinHandle<()>>));
+    let active_exit_nat = Arc::new(std::sync::Mutex::new(None::<String>));
+    let active_exit_routes = Arc::new(std::sync::Mutex::new(None::<(String, Vec<Ipv4Addr>)>));
+    let active_scoped_routes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    struct EngineGuard {
+        ctrl_task: tokio::task::JoinHandle<()>,
+        tunnel_worker_task: tokio::task::JoinHandle<()>,
+        attest_task: tokio::task::JoinHandle<()>,
+        attest_hub: crate::attest::AttestHub,
+        network_id: String,
+        iface: String,
+        mesh_cidr: String,
+        dns_addr: String,
+        active_dns_state: Arc<std::sync::Mutex<(String, bool)>>,
+        active_ai_enabled: Arc<std::sync::Mutex<bool>>,
+        active_ai_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+        active_exit_nat: Arc<std::sync::Mutex<Option<String>>>,
+        active_exit_routes: Arc<std::sync::Mutex<ExitRoutesState>>,
+        active_scoped_routes: Arc<std::sync::Mutex<Vec<String>>>,
+        dry_run: bool,
+    }
+
+    impl Drop for EngineGuard {
+        fn drop(&mut self) {
+            self.ctrl_task.abort();
+            self.tunnel_worker_task.abort();
+            self.attest_task.abort();
+            if let Ok(mut hub) = self.attest_hub.try_write() {
+                hub.remove(&self.network_id);
+            } else {
+                let hub_clone = Arc::clone(&self.attest_hub);
+                let net_id_clone = self.network_id.clone();
+                tokio::spawn(async move {
+                    hub_clone.write().await.remove(&net_id_clone);
+                });
+            }
+            if let Ok(mut g) = self.active_ai_task.lock() {
+                if let Some(h) = g.take() {
+                    h.abort();
+                }
+            }
+            let (suffix, enabled) = self
+                .active_dns_state
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let ai_enabled = self.active_ai_enabled.lock().map(|g| *g).unwrap_or(false);
+            if ai_enabled {
+                cleanup_ai_split_dns(&self.iface, &suffix, enabled, &self.dns_addr, self.dry_run);
+            }
+            if let Ok(mut g) = self.active_exit_routes.lock() {
+                if let Some((_exit_id, bypass_ips)) = g.take() {
+                    cleanup_exit_node_routes(&self.iface, &bypass_ips, self.dry_run);
+                }
+            }
+            if let Ok(mut g) = self.active_scoped_routes.lock() {
+                for cidr in g.drain(..) {
+                    cleanup_scoped_egress_route(&self.iface, &cidr, self.dry_run);
+                }
+            }
+            if let Ok(mut g) = self.active_exit_nat.lock() {
+                if let Some(wan_iface) = g.take() {
+                    disable_exit_node_nat(&self.iface, &self.mesh_cidr, &wan_iface, self.dry_run);
+                }
+            }
+            if enabled {
+                cleanup_split_dns(&self.iface, &suffix, self.dry_run);
+            }
+            cleanup_mesh_routes(&self.iface, &self.mesh_cidr, self.dry_run);
+        }
+    }
+
+    let _guard = EngineGuard {
+        ctrl_task,
+        tunnel_worker_task,
+        attest_task,
+        attest_hub,
+        network_id: cfg.network_id.clone(),
+        iface: actual_iface.clone(),
+        mesh_cidr: mesh_cidr.clone(),
+        dns_addr: dns_addr.clone(),
+        active_dns_state: Arc::clone(&active_dns_state),
+        active_ai_enabled: Arc::clone(&active_ai_enabled),
+        active_ai_task: Arc::clone(&active_ai_task),
+        active_exit_nat: Arc::clone(&active_exit_nat),
+        active_exit_routes: Arc::clone(&active_exit_routes),
+        active_scoped_routes: Arc::clone(&active_scoped_routes),
+        dry_run,
+    };
+
+    // Resolve control-plane IP once (best-effort) so exit-node bypass routes keep WS signaling alive.
+    let mut control_bypass_ips: Vec<Ipv4Addr> = Vec::new();
+    if let Ok(parsed) = reqwest::Url::parse(&cfg.control_url) {
+        if let Some(host) = parsed.host_str() {
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            if let Ok(ip) = host.parse::<Ipv4Addr>() {
+                control_bypass_ips.push(ip);
+            } else if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                for a in addrs {
+                    if let IpAddr::V4(v4) = a.ip() {
+                        if !control_bypass_ips.contains(&v4) {
+                            control_bypass_ips.push(v4);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut peers: HashMap<String, ActivePeer> = HashMap::new();
+    let mut addr_to_peer: HashMap<SocketAddr, String> = HashMap::new();
+    let mut wg_index_to_peer: HashMap<u32, String> = HashMap::new();
+    let mut turn_session: Option<TurnSession> = None;
+    let mut turn_request_inflight = false;
+    let mut last_turn_retry: Option<Instant> = None;
+    let mut last_iface_check = Instant::now();
+    let mut last_wall_check = std::time::SystemTime::now();
+    let mut last_stun_probe = Instant::now();
+    let mut last_portmap_refresh = Instant::now();
+    let mut pending_stun_primary: Option<[u8; 12]> = None;
+    let mut pending_stun_secondary: Option<[u8; 12]> = None;
+    let mut stun_primary_res: Option<SocketAddr> = None;
+    let mut stun_secondary_res: Option<SocketAddr> = None;
+    let mut wg_buf = vec![0u8; 2048];
+    let mut recv_buf = vec![0u8; 2048];
+    let mut recv6_buf = vec![0u8; 2048];
+    let mut tun_buf = vec![0u8; 2048];
+    let mut conntrack = ConntrackTable::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut peer_idx: u32 = 1;
+
+    loop {
+        #[cfg(any(unix, windows))]
+        let tun_read = async {
+            match async_tun.as_mut() {
+                Some(dev) => {
+                    use tokio::io::AsyncReadExt;
+                    dev.read(&mut tun_buf).await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        #[cfg(not(any(unix, windows)))]
+        let tun_read = std::future::pending::<std::io::Result<usize>>();
+
+        let has_turn = turn_session.is_some();
+        let turn_read = async {
+            match turn_session.as_mut() {
+                Some(ts) => ts.recv_raw().await,
+                None => std::future::pending().await,
+            }
+        };
+
+        let udp6_ref = udp6.as_deref();
+        let udp6_read = async {
+            match udp6_ref {
+                Some(s6) => s6.recv_from(&mut recv6_buf).await,
+                None => std::future::pending().await,
+            }
+        };
+
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("Shutting down wirebeam-daemon engine...");
+                break;
+            }
+            Some(mapping_opt) = portmap_rx.recv() => {
+                if let Some(mapping) = mapping_opt {
+                    println!(
+                        "Router port mapping active via {}: {} -> local UDP {}",
+                        mapping.protocol, mapping.external_addr, local_port
+                    );
+                    mapped_addr = Some(mapping.external_addr);
+                    let relayed = turn_session.as_ref().map(|t| t.relayed_addr);
+                    let next_eps = build_endpoint_list_with_mapped(
+                        reflexive_addr,
+                        mapped_addr,
+                        &last_local_eps,
+                        relayed,
+                    );
+                    if next_eps != local_endpoints {
+                        local_endpoints = next_eps;
+                        let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                            endpoints: local_endpoints.clone(),
+                            nat_type: local_nat_type.clone(),
+                        });
+                    }
+                }
+            }
+            Some(win) = birthday_win_rx.recv() => {
+                let now = Instant::now();
+                let is_transport_data = win.pkt.len() >= 32 && win.pkt[0] == 4;
+                if let Some(ap) = peers.get_mut(&win.peer_id) {
+                    if ap.birthday_socket.is_none() || ap.use_relay || !ap.handshake_ok {
+                        ap.clear_birthday_socket();
+                        let reader_sock = Arc::clone(&win.socket);
+                        let reader_pid = win.peer_id.clone();
+                        let reader_tx = birthday_rx_tx.clone();
+                        ap.birthday_reader = Some(tokio::spawn(async move {
+                            let mut buf = vec![0u8; 2048];
+                            while let Ok((n, src)) = reader_sock.recv_from(&mut buf).await {
+                                if reader_tx
+                                    .send(BirthdayPacket {
+                                        peer_id: reader_pid.clone(),
+                                        src,
+                                        pkt: buf[..n].to_vec(),
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }));
+                        ap.birthday_socket = Some(Arc::clone(&win.socket));
+                        let _ = apply_direct_rx(
+                            ap,
+                            &win.peer_id,
+                            win.src,
+                            &win.pkt,
+                            is_transport_data,
+                            now,
+                            &udp,
+                            udp6.as_deref(),
+                            &mut addr_to_peer,
+                            &mut wg_buf,
+                            &mut conntrack,
+                            #[cfg(any(unix, windows))]
+                            &mut async_tun,
+                            &state,
+                        ).await;
+                    }
+                }
+            }
+            Some(bpkt) = birthday_rx_rx.recv() => {
+                let now = Instant::now();
+                let is_transport_data = bpkt.pkt.len() >= 32 && bpkt.pkt[0] == 4;
+                if let Some(ap) = peers.get_mut(&bpkt.peer_id) {
+                    let _ = apply_direct_rx(
+                        ap,
+                        &bpkt.peer_id,
+                        bpkt.src,
+                        &bpkt.pkt,
+                        is_transport_data,
+                        now,
+                        &udp,
+                        udp6.as_deref(),
+                        &mut addr_to_peer,
+                        &mut wg_buf,
+                        &mut conntrack,
+                        #[cfg(any(unix, windows))]
+                        &mut async_tun,
+                        &state,
+                    ).await;
+                }
+            }
+            Some(creds) = turn_creds_rx.recv() => {
+                turn_request_inflight = false;
+                if creds.ok {
+                    match TurnSession::allocate(&creds.urls, creds.username, creds.credential).await {
+                        Ok(mut ts) => {
+                            ts.set_credential_ttl(creds.ttl_seconds);
+                            println!(
+                                "Cloudflare Realtime TURN allocated ({}): {} via {}",
+                                ts.transport_kind, ts.relayed_addr, ts.server_addr
+                            );
+                            let next_eps = build_endpoint_list_with_mapped(
+                                reflexive_addr,
+                                mapped_addr,
+                                &last_local_eps,
+                                Some(ts.relayed_addr),
+                            );
+                            if next_eps != local_endpoints {
+                                local_endpoints = next_eps;
+                                let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                                    endpoints: local_endpoints.clone(),
+                                    nat_type: local_nat_type.clone(),
+                                });
+                            }
+                            turn_session = Some(ts);
+                        }
+                        Err(err) => {
+                            last_turn_retry = Some(Instant::now());
+                            eprintln!("TURN allocation failed ({err}); direct P2P WireGuard still active.");
+                        }
+                    }
+                } else if creds.code.as_deref() == Some("turn_not_configured") {
+                    last_turn_retry = Some(Instant::now());
+                    println!("TURN not configured on control plane; direct P2P WireGuard only.");
+                } else if creds.code.as_deref() == Some("turn_upstream_error") {
+                    last_turn_retry = Some(Instant::now());
+                    eprintln!("TURN upstream error; direct P2P WireGuard still active.");
+                } else {
+                    last_turn_retry = Some(Instant::now());
+                    eprintln!(
+                        "TURN credentials denied (code={:?}); direct P2P WireGuard still active.",
+                        creds.code
+                    );
+                }
+            }
+            _ = tick.tick() => {
+                if let Some(ts) = turn_session.as_mut() {
+                    ts.maybe_refresh().await;
+                    if ts.needs_reauth()
+                        && !turn_request_inflight
+                        && cmd_tx
+                            .try_send(ControlCommand::RequestTurn {
+                                reason: "turn_ttl_refresh".to_string(),
+                                peer_id: None,
+                            })
+                            .is_ok()
+                    {
+                        turn_request_inflight = true;
+                        last_turn_retry = Some(Instant::now());
+                    }
+                } else if !turn_request_inflight
+                    && peers.values().any(|ap| ap.use_relay)
+                    && last_turn_retry
+                        .map(|t| Instant::now().duration_since(t) >= TURN_RETRY_COOLDOWN)
+                        .unwrap_or(true)
+                    && cmd_tx
+                        .try_send(ControlCommand::RequestTurn {
+                            reason: "turn_retry".to_string(),
+                            peer_id: None,
+                        })
+                        .is_ok()
+                {
+                    turn_request_inflight = true;
+                    last_turn_retry = Some(Instant::now());
+                }
+
+                let (snapshot, rules, cur_dns_suffix, cur_magic_dns_enabled, cur_mesh_ai_enabled, cur_approved, cur_key_expired, self_tags, self_is_exit, cur_active_exit) = {
+                    let s = state.read().await;
+                    (
+                        s.peers.clone(),
+                        s.rules.clone(),
+                        s.dns_suffix.clone(),
+                        s.magic_dns_enabled,
+                        s.mesh_ai_enabled,
+                        s.approved,
+                        s.key_expired,
+                        s.self_tags.clone(),
+                        s.self_is_exit_node,
+                        s.active_exit_node.clone(),
+                    )
+                };
+                let want_ai_binding = cur_mesh_ai_enabled && cur_approved && !cur_key_expired;
+                let _ = rules;
+
+                // Reconcile exit-node server NAT/IP forwarding transitions.
+                if let Ok(mut nat_guard) = active_exit_nat.lock() {
+                    if self_is_exit && nat_guard.is_none() {
+                        *nat_guard = enable_exit_node_nat(&actual_iface, &mesh_cidr, dry_run);
+                    } else if !self_is_exit {
+                        if let Some(wan_iface) = nat_guard.take() {
+                            disable_exit_node_nat(&actual_iface, &mesh_cidr, &wan_iface, dry_run);
+                        }
+                    }
+                }
+
+                // Reconcile exit-node client split-default routes + /32 bypass host routes.
+                if let Ok(mut route_guard) = active_exit_routes.lock() {
+                    let current_id = route_guard.as_ref().map(|(id, _)| id.clone());
+                    if current_id != cur_active_exit {
+                        if let Some((_prev_id, prev_bypass)) = route_guard.take() {
+                            cleanup_exit_node_routes(&actual_iface, &prev_bypass, dry_run);
+                        }
+                        if let Some(ref exit_id) = cur_active_exit {
+                            if let Some(exit_peer) = snapshot
+                                .iter()
+                                .find(|p| &p.id == exit_id && p.approved && p.is_exit_node)
+                            {
+                                let parsed_eps = parse_endpoints(&exit_peer.endpoints);
+                                let selected_ep = peers
+                                    .get(exit_id)
+                                    .and_then(|ap| ap.endpoint)
+                                    .or_else(|| parsed_eps.direct.first().copied());
+                                let turn_server = turn_session.as_ref().map(|ts| ts.server_addr);
+                                let bypass = collect_exit_node_bypass_ips(
+                                    &control_bypass_ips,
+                                    selected_ep,
+                                    turn_server,
+                                );
+                                let installed =
+                                    apply_exit_node_routes(&actual_iface, &bypass, dry_run);
+                                *route_guard = Some((exit_id.clone(), installed));
+                            }
+                        }
+                    }
+                }
+                // Reconcile scoped CIDR egress routes pushed from the control plane.
+                {
+                    let cur_egress_routes = {
+                        let s = state.read().await;
+                        s.egress_routes.clone()
+                    };
+                    let mesh_net = parse_ipv4_cidr(&mesh_cidr);
+                    let mut desired: Vec<String> = Vec::new();
+                    for r in &cur_egress_routes {
+                        if !r.enabled
+                            || (r.src_tag != "*" && !self_tags.iter().any(|t| t == &r.src_tag))
+                        {
+                            continue;
+                        }
+                        let Some((net, prefix)) = parse_ipv4_cidr(&r.cidr) else {
+                            continue;
+                        };
+                        if let Some(m) = mesh_net {
+                            if cidrs_overlap((net, prefix), m) {
+                                continue;
+                            }
+                        }
+                        let valid_peer = snapshot
+                            .iter()
+                            .any(|p| p.id == r.exit_node_id && p.approved && p.is_exit_node);
+                        if !valid_peer {
+                            continue;
+                        }
+                        let normalized = format!("{net}/{prefix}");
+                        if !desired.contains(&normalized) {
+                            desired.push(normalized);
+                        }
+                    }
+                    if let Ok(mut scoped_guard) = active_scoped_routes.lock() {
+                        if *scoped_guard != desired {
+                            for old_cidr in scoped_guard.iter() {
+                                if !desired.contains(old_cidr) {
+                                    cleanup_scoped_egress_route(&actual_iface, old_cidr, dry_run);
+                                }
+                            }
+                            for new_cidr in &desired {
+                                if !scoped_guard.contains(new_cidr) {
+                                    apply_scoped_egress_route(&actual_iface, new_cidr, dry_run);
+                                }
+                            }
+                            *scoped_guard = desired;
+                        }
+                    }
+                }
+                // Live-sync OS split-DNS whenever control plane pushes a new suffix or BeamDNS toggle.
+                {
+                    let prev = active_dns_state
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| (cur_dns_suffix.clone(), cur_magic_dns_enabled));
+                    if prev.0 != cur_dns_suffix || prev.1 != cur_magic_dns_enabled {
+                        if prev.1 {
+                            cleanup_split_dns(&actual_iface, &prev.0, dry_run);
+                        }
+                        if cur_magic_dns_enabled && !cur_dns_suffix.is_empty() {
+                            apply_split_dns(&actual_iface, &cur_dns_suffix, &dns_addr, dry_run);
+                        }
+                        if want_ai_binding {
+                            let prev_ai_active = active_ai_enabled.lock().map(|g| *g).unwrap_or(false);
+                            if prev_ai_active && prev.0 != cur_dns_suffix && !prev.0.is_empty() {
+                                cleanup_ai_split_dns(&actual_iface, &prev.0, cur_magic_dns_enabled, &dns_addr, dry_run);
+                                // Force proxy restart below so Host validation uses the new suffix.
+                                if let Ok(mut g) = active_ai_enabled.lock() {
+                                    *g = false;
+                                }
+                            }
+                            apply_ai_split_dns(&actual_iface, &cur_dns_suffix, cur_magic_dns_enabled, &dns_addr, dry_run);
+                        }
+                        if let Ok(mut g) = active_dns_state.lock() {
+                            *g = (cur_dns_suffix.clone(), cur_magic_dns_enabled);
+                        }
+                        println!(
+                            "BeamDNS live update: suffix={} enabled={}",
+                            cur_dns_suffix, cur_magic_dns_enabled
+                        );
+                    }
+                }
+                // Live-sync ambient Mesh AI Binding proxy + ai.<dns_suffix> split-DNS.
+                {
+                    let prev_ai = active_ai_enabled.lock().map(|g| *g).unwrap_or(false);
+                    if prev_ai != want_ai_binding {
+                        if want_ai_binding {
+                            let bind_addr = resolve_ai_bind_addr(Some(self_ip), dry_run);
+                            // QR-08: bind TCP listener BEFORE applying split-DNS so DNS is never hijacked if bind fails.
+                            match tokio::net::TcpListener::bind(bind_addr).await {
+                                Ok(listener) => {
+                                    println!("Wirebeam AI Binding proxy listening on http://{bind_addr}/v1 (local-only)");
+                                    let proxy_ctrl_url = cfg.control_url.clone();
+                                    let proxy_tok = Arc::clone(&device_token);
+                                    let proxy_sfx = (!cur_dns_suffix.is_empty()).then(|| cur_dns_suffix.clone());
+                                    let handle = tokio::spawn(async move {
+                                        if let Err(e) = run_ai_proxy_on_listener(
+                                            listener,
+                                            Some(self_ip),
+                                            proxy_sfx,
+                                            proxy_ctrl_url,
+                                            proxy_tok,
+                                        )
+                                        .await
+                                        {
+                                            eprintln!("Wirebeam AI Binding proxy stopped: {e}");
+                                        }
+                                    });
+                                    if let Ok(mut g) = active_ai_task.lock() {
+                                        if let Some(old) = g.replace(handle) {
+                                            old.abort();
+                                        }
+                                    }
+                                    apply_ai_split_dns(&actual_iface, &cur_dns_suffix, cur_magic_dns_enabled, &dns_addr, dry_run);
+                                    if let Ok(mut g) = active_ai_enabled.lock() {
+                                        *g = true;
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("Wirebeam AI Binding proxy failed to bind {bind_addr} ({e}); skipping split-DNS.");
+                                }
+                            }
+                        } else {
+                            if let Ok(mut g) = active_ai_task.lock() {
+                                if let Some(old) = g.take() {
+                                    old.abort();
+                                }
+                            }
+                            cleanup_ai_split_dns(&actual_iface, &cur_dns_suffix, cur_magic_dns_enabled, &dns_addr, dry_run);
+                            if let Ok(mut g) = active_ai_enabled.lock() {
+                                *g = false;
+                            }
+                        }
+                    }
+                }
+                let now = Instant::now();
+
+                // 1. Watch for local network interface changes (Wi-Fi <-> cellular, roaming).
+                let mut need_stun_reprobe = now.duration_since(last_stun_probe) >= STUN_REPROBE_INTERVAL;
+                let mut roamed = false;
+                if now.duration_since(last_iface_check) >= IFACE_CHECK_INTERVAL {
+                    let now_wall = std::time::SystemTime::now();
+                    let woke_from_sleep = wirebeam_core::control::detect_sleep_wake(
+                        last_wall_check,
+                        last_iface_check,
+                        now_wall,
+                        now,
+                        IFACE_CHECK_INTERVAL,
+                        Duration::from_secs(15),
+                    );
+                    last_iface_check = now;
+                    last_wall_check = now_wall;
+                    if woke_from_sleep {
+                        println!("System sleep/wake detected; refreshing endpoints, STUN, peers & control plane...");
+                        need_stun_reprobe = true;
+                        roamed = true;
+                        mapped_addr = None;
+                        last_portmap_refresh = now;
+                        spawn_portmap_probe(local_port, self_ip, portmap_tx.clone());
+                        let _ = cmd_tx.try_send(ControlCommand::ForceReconnect);
+                    }
+                    let cur_local = discover_local_endpoints_dual(local_port, local_port_v6, self_ip);
+                    if cur_local != last_local_eps {
+                        println!("Network interface change detected; refreshing endpoints, port map & STUN...");
+                        last_local_eps = cur_local;
+                        need_stun_reprobe = true;
+                        roamed = true;
+                        mapped_addr = None;
+                        last_portmap_refresh = now;
+                        spawn_portmap_probe(local_port, self_ip, portmap_tx.clone());
+                        let relayed = turn_session.as_ref().map(|t| t.relayed_addr);
+                        let next_eps = build_endpoint_list_with_mapped(
+                            reflexive_addr,
+                            mapped_addr,
+                            &last_local_eps,
+                            relayed,
+                        );
+                        if next_eps != local_endpoints {
+                            local_endpoints = next_eps;
+                            let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                                endpoints: local_endpoints.clone(),
+                                nat_type: local_nat_type.clone(),
+                            });
+                        }
+                    }
+                }
+
+                if now.duration_since(last_portmap_refresh) >= PORTMAP_REFRESH_INTERVAL {
+                    last_portmap_refresh = now;
+                    spawn_portmap_probe(local_port, self_ip, portmap_tx.clone());
+                }
+
+                if roamed {
+                    for ap in peers.values_mut() {
+                        ap.tracker.mark_roam(now);
+                        ap.birthday_spray_rounds = 0;
+                        ap.clear_birthday_socket();
+                        if ap.handshake_ok && !ap.use_relay {
+                            if let TunnResult::WriteToNetwork(ka) = ap.tunnel.encapsulate(&[], &mut wg_buf) {
+                                let _ = send_direct_with_spray(
+                                    &udp,
+                                    udp6.as_deref(),
+                                    ka,
+                                    &ap.candidates,
+                                    false,
+                                )
+                                .await;
+                                ap.tracker.record_tx(now);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Periodically re-probe dual STUN asynchronously (non-blocking).
+                if need_stun_reprobe {
+                    last_stun_probe = now;
+                    stun_primary_res = None;
+                    stun_secondary_res = None;
+                    pending_stun_primary = if let Some(addr) = primary_stun {
+                        let tx = random_stun_tx_id();
+                        let req = build_stun_binding_request(tx);
+                        if udp.send_to(&req, addr).await.is_ok() { Some(tx) } else { None }
+                    } else {
+                        None
+                    };
+                    pending_stun_secondary = if let Some(addr) = secondary_stun {
+                        let tx = random_stun_tx_id();
+                        let req = build_stun_binding_request(tx);
+                        if udp.send_to(&req, addr).await.is_ok() { Some(tx) } else { None }
+                    } else {
+                        None
+                    };
+                }
+
+                // QR-02: Evict peers deleted from snapshot or no longer approved across all maps & stats.
+                {
+                    let mut s = state.write().await;
+                    evict_stale_peers(
+                        &snapshot,
+                        &mut peers,
+                        &mut wg_index_to_peer,
+                        &mut addr_to_peer,
+                        &mut s.stats,
+                    );
+                }
+                for p in &snapshot {
+                    if !p.approved {
+                        continue;
+                    }
+                    let parsed_eps = parse_endpoints(&p.endpoints);
+                    if !peers.contains_key(&p.id) {
+                        let idx = peer_idx;
+                        peer_idx = peer_idx.wrapping_add(1).max(1);
+                        let tunnel = match PeerTunnel::new(&kp, &p.wg_public_key, idx) {
+                            Ok(t) => t,
+                            Err(e) => {
+                                eprintln!("Skipping peer {} due to invalid WireGuard public key: {e}", p.name);
+                                continue;
+                            }
+                        };
+                        wg_index_to_peer.insert(idx, p.id.clone());
+                        peers.insert(
+                            p.id.clone(),
+                            ActivePeer {
+                                info: p.clone(),
+                                tunnel,
+                                local_index: idx,
+                                endpoint: parsed_eps.direct.first().copied(),
+                                relay_peer_addr: parsed_eps.relay,
+                                candidates: parsed_eps.direct.clone(),
+                                birthday_socket: None,
+                                birthday_reader: None,
+                                tracker: FallbackTracker::new(now),
+                                handshake_ok: false,
+                                use_relay: false,
+                                last_handshake_attempt: None,
+                                last_direct_probe: None,
+                                last_birthday_spray: None,
+                                birthday_spray_rounds: 0,
+                                relay_tx_bytes: 0,
+                                relay_rx_bytes: 0,
+                            },
+                        );
+                    }
+                    let entry = peers.get_mut(&p.id).unwrap();
+                    entry.info = p.clone();
+                    if !parsed_eps.direct.is_empty() {
+                        entry.candidates = parsed_eps.direct;
+                        if !entry.handshake_ok || entry.endpoint.is_none() {
+                            entry.endpoint = entry.candidates.first().copied();
+                        }
+                    }
+                    if parsed_eps.relay.is_some() {
+                        entry.relay_peer_addr = parsed_eps.relay;
+                    }
+
+                    // 3. Direct -> Relay liveness downgrade when a direct path goes stale.
+                    if entry.handshake_ok
+                        && !entry.use_relay
+                        && entry.tracker.should_downgrade_to_relay(now, entry.info.online)
+                    {
+                        println!(
+                            "Direct path stale for {} — downgrading Direct -> Relay",
+                            entry.info.name
+                        );
+                        entry.use_relay = true;
+                        entry.clear_birthday_socket();
+                        entry.tracker.mark_turn_requested();
+                        if turn_session.is_none()
+                            && !turn_request_inflight
+                            && cmd_tx
+                                .try_send(ControlCommand::RequestTurn {
+                                    reason: "direct_stale".to_string(),
+                                    peer_id: Some(entry.info.id.clone()),
+                                })
+                                .is_ok()
+                        {
+                            turn_request_inflight = true;
+                        }
+                        if let TunnResult::WriteToNetwork(ka) = entry.tunnel.encapsulate(&[], &mut wg_buf) {
+                            let _ = send_relayed(entry, ka, &mut turn_session).await;
+                        }
+                    }
+
+                    let should_initiate = !entry.handshake_ok
+                        && entry
+                            .last_handshake_attempt
+                            .map(|t| now.duration_since(t) >= Duration::from_secs(3))
+                            .unwrap_or(true);
+                    let spray_hard_nat = local_nat_type == NatType::Symmetric
+                        || entry.info.nat_type == NatType::Symmetric;
+
+                    if entry.tracker.should_request_turn(now, entry.handshake_ok) {
+                        entry.tracker.mark_turn_requested();
+                        if turn_session.is_none()
+                            && !turn_request_inflight
+                            && cmd_tx
+                                .try_send(ControlCommand::RequestTurn {
+                                    reason: "handshake_timeout".to_string(),
+                                    peer_id: Some(entry.info.id.clone()),
+                                })
+                                .is_ok()
+                        {
+                            turn_request_inflight = true;
+                        }
+                    }
+
+                    let birthday_due = spray_hard_nat
+                        && entry.birthday_spray_rounds < BIRTHDAY_SPRAY_MAX_ROUNDS
+                        && entry
+                            .last_birthday_spray
+                            .map(|t| now.duration_since(t) >= BIRTHDAY_SPRAY_INTERVAL)
+                            .unwrap_or(true);
+
+                    if should_initiate {
+                        if let TunnResult::WriteToNetwork(init) = entry.tunnel.format_handshake_initiation(&mut wg_buf) {
+                            let sent = send_direct_with_spray(
+                                &udp,
+                                udp6.as_deref(),
+                                init,
+                                &entry.candidates,
+                                spray_hard_nat && !birthday_due,
+                            )
+                            .await;
+                            entry.tunnel.tx_bytes += sent;
+                            entry.tracker.record_tx(now);
+
+                            if birthday_due {
+                                if let Some(first_wan) = entry
+                                    .candidates
+                                    .iter()
+                                    .copied()
+                                    .find(|a| !a.ip().is_loopback() && a.is_ipv4())
+                                {
+                                    entry.last_birthday_spray = Some(now);
+                                    entry.birthday_spray_rounds += 1;
+                                    spawn_birthday_spray(Arc::clone(&udp), first_wan, init.to_vec());
+                                    if entry.info.nat_type == NatType::Symmetric {
+                                        spawn_birthday_source_sockets(
+                                            entry.info.id.clone(),
+                                            first_wan,
+                                            init.to_vec(),
+                                            birthday_win_tx.clone(),
+                                        );
+                                    }
+                                }
+                            }
+
+                            if entry.tracker.path == PathMode::Relay {
+                                let _ = send_relayed(entry, init, &mut turn_session).await;
+                            }
+                            entry.last_handshake_attempt = Some(now);
+                        }
+                    } else if entry.handshake_ok && entry.use_relay {
+                        let probe_due = entry
+                            .last_direct_probe
+                            .map(|t| now.duration_since(t) >= RELAY_TO_DIRECT_PROBE_INTERVAL)
+                            .unwrap_or(true);
+                        if probe_due {
+                            entry.last_direct_probe = Some(now);
+                            if let TunnResult::WriteToNetwork(ka) = entry.tunnel.encapsulate(&[], &mut wg_buf) {
+                                let _ = send_direct_with_spray(
+                                    &udp,
+                                    udp6.as_deref(),
+                                    ka,
+                                    &entry.candidates,
+                                    spray_hard_nat && !birthday_due,
+                                )
+                                .await;
+                                if birthday_due {
+                                    if let Some(first_wan) = entry
+                                        .candidates
+                                        .iter()
+                                        .copied()
+                                        .find(|a| !a.ip().is_loopback() && a.is_ipv4())
+                                    {
+                                        entry.last_birthday_spray = Some(now);
+                                        entry.birthday_spray_rounds += 1;
+                                        spawn_birthday_spray(Arc::clone(&udp), first_wan, ka.to_vec());
+                                    }
+                                }
+                            }
+                        }
+                        if let TunnResult::WriteToNetwork(data) = entry.tunnel.update_timers(&mut wg_buf) {
+                            let _ = send_relayed(entry, data, &mut turn_session).await;
+                        }
+                    } else if let TunnResult::WriteToNetwork(data) = entry.tunnel.update_timers(&mut wg_buf) {
+                        if let Some(addr) = entry.endpoint {
+                            let sock = entry.birthday_socket.as_deref().unwrap_or(&udp);
+                            if send_udp(sock, udp6.as_deref(), data, addr).await.is_ok() {
+                                entry.tunnel.tx_bytes += data.len() as u64;
+                                entry.tracker.record_tx(now);
+                            }
+                        }
+                    }
+                }
+
+                // Publish live tx/rx and path mode stats for IPC status & heartbeats.
+                let mut s = state.write().await;
+                for (id, ap) in &peers {
+                    s.stats.insert(id.clone(), PeerStats {
+                        path: ap.tracker.path.clone(),
+                        tx_bytes: ap.tunnel.tx_bytes,
+                        rx_bytes: ap.tunnel.rx_bytes,
+                        relay_tx_bytes: ap.relay_tx_bytes,
+                        relay_rx_bytes: ap.relay_rx_bytes,
+                    });
+                }
+            }
+            tun_res = tun_read => {
+                if let Ok(n) = tun_res {
+                    let pkt = &tun_buf[..n];
+                    let now = Instant::now();
+                    if let Some(meta) = parse_ipv4_meta(pkt) {
+                        if meta.is_fragment {
+                            continue;
+                        }
+                        let (rules, default_action, self_tags, active_exit, egress_routes) = {
+                            let s = state.read().await;
+                            (
+                                s.rules.clone(),
+                                s.default_action.clone(),
+                                s.self_tags.clone(),
+                                s.active_exit_node.clone(),
+                                s.egress_routes.clone(),
+                            )
+                        };
+                        let dst_same_mesh = meta.dst_ip.octets()[0] == self_ip.octets()[0]
+                            && meta.dst_ip.octets()[1] == self_ip.octets()[1];
+                        let target_peer = if find_peer_by_ip(&mut peers, meta.dst_ip).is_some() {
+                            find_peer_by_ip(&mut peers, meta.dst_ip)
+                        } else if !dst_same_mesh {
+                            let scoped_id = select_scoped_egress_peer_id(&egress_routes, meta.dst_ip, &self_tags);
+                            if let Some(eid) = scoped_id.as_deref() {
+                                peers
+                                    .get_mut(eid)
+                                    .filter(|ap| ap.info.approved && ap.info.is_exit_node)
+                            } else {
+                                active_exit.as_deref().and_then(|eid| {
+                                    peers
+                                        .get_mut(eid)
+                                        .filter(|ap| ap.info.approved && ap.info.is_exit_node)
+                                })
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(ap) = target_peer {
+                            if should_accept_outbound_ipv4(
+                                pkt,
+                                &self_tags,
+                                &ap.info.tags,
+                                &rules,
+                                &default_action,
+                                Some(&mut conntrack),
+                                now,
+                            ) {
+                                if let TunnResult::WriteToNetwork(wire) = ap.tunnel.encapsulate(pkt, &mut wg_buf) {
+                                    if ap.use_relay {
+                                        let _ = send_relayed(ap, wire, &mut turn_session).await;
+                                    } else if let Some(addr) = ap.endpoint {
+                                        let sock = ap.birthday_socket.as_deref().unwrap_or(&udp);
+                                        let _ = send_udp(sock, udp6.as_deref(), wire, addr).await;
+                                        ap.tracker.record_tx(now);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            turn_frame = turn_read, if has_turn => {
+                match turn_frame {
+                    Some(raw) => {
+                        let now = Instant::now();
+                        let decoded = turn_session.as_ref().and_then(|ts| ts.decode_inbound(&raw));
+                        if decoded.is_none() {
+                            if let Some(ts) = turn_session.as_mut() {
+                                let _ = ts.handle_control_frame(&raw).await;
+                            }
+                        } else if let Some((peer_addr_opt, wire)) = decoded {
+                            let wire_len = wire.len() as u64;
+                            for ap in peers.values_mut() {
+                                match ap.tunnel.decapsulate(&wire, &mut wg_buf) {
+                                    TunnResult::WriteToNetwork(resp) => {
+                                        if let Some(pa) = peer_addr_opt {
+                                            ap.relay_peer_addr = Some(pa);
+                                        }
+                                        if let (Some(ts), Some(target)) = (turn_session.as_mut(), pick_relay_target(ap)) {
+                                            if ts.send_to_peer(target, resp).await.is_ok() {
+                                                ap.tunnel.tx_bytes += resp.len() as u64;
+                                                ap.relay_tx_bytes += resp.len() as u64;
+                                            }
+                                        }
+                                        ap.tunnel.rx_bytes += wire_len;
+                                        ap.relay_rx_bytes += wire_len;
+                                        if !ap.handshake_ok {
+                                            println!("TURN relayed WireGuard tunnel established with {}", ap.info.name);
+                                        }
+                                        ap.handshake_ok = true;
+                                        ap.use_relay = true;
+                                        ap.tracker.mark_turn_requested();
+                                        ap.tracker.record_relay_rx(now);
+                                        break;
+                                    }
+                                    TunnResult::WriteToTunnelV4(plain, _) => {
+                                        if let Some(pa) = peer_addr_opt {
+                                            ap.relay_peer_addr = Some(pa);
+                                        }
+                                        // QR-04: rx_bytes is already tracked by PeerTunnel::decapsulate; do not double-count.
+                                        ap.relay_rx_bytes += wire_len;
+                                        if !ap.handshake_ok {
+                                            println!("TURN relayed WireGuard tunnel established with {}", ap.info.name);
+                                        }
+                                        ap.handshake_ok = true;
+                                        ap.use_relay = true;
+                                        ap.tracker.mark_turn_requested();
+                                        ap.tracker.record_relay_rx(now);
+                                        #[cfg(any(unix, windows))]
+                                        if let Some(dev) = async_tun.as_mut() {
+                                            let (rules, default_action, self_tags, self_ip_opt, self_is_exit, active_exit, egress_routes) = {
+                                                let s = state.read().await;
+                                                (
+                                                    s.rules.clone(),
+                                                    s.default_action.clone(),
+                                                    s.self_tags.clone(),
+                                                    parse_ipv4_prefix_addr(&s.self_ipv4),
+                                                    s.self_is_exit_node,
+                                                    s.active_exit_node.clone(),
+                                                    s.egress_routes.clone(),
+                                                )
+                                            };
+                                            if let (Some(peer_ip), Some(self_ip)) = (parse_ipv4_prefix_addr(&ap.info.ipv4_cidr), self_ip_opt) {
+                                                let is_active_exit = is_allowed_exit_sender(&ap.info.id, active_exit.as_deref(), &egress_routes);
+                                                if should_accept_inbound_ipv4(
+                                                    plain,
+                                                    peer_ip,
+                                                    is_active_exit,
+                                                    self_is_exit,
+                                                    self_ip,
+                                                    &ap.info.tags,
+                                                    &self_tags,
+                                                    &rules,
+                                                    &default_action,
+                                                    Some(&mut conntrack),
+                                                    now,
+                                                ) {
+                                                    use tokio::io::AsyncWriteExt;
+                                                    let _ = dev.write_all(plain).await;
+                                                }
+                                            }
+                                        }
+                                        #[cfg(not(any(unix, windows)))]
+                                        let _ = plain;
+                                        break;
+                                    }
+                                    TunnResult::WriteToTunnelV6(_, _) => {
+                                        // IPv6 data-plane ACL/TUN forwarding is not yet enabled; drop without altering path state.
+                                        break;
+                                    }
+                                    TunnResult::Done => {
+                                        if wire.len() >= 32 && wire[0] == 4 {
+                                            ap.tracker.record_relay_rx(now);
+                                        }
+                                    }
+                                    TunnResult::Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        let now = Instant::now();
+                        eprintln!("TURN session disconnected; re-allocating TURN (direct P2P still active).");
+                        turn_session = None;
+                        let relayed_eps = build_endpoint_list_with_mapped(
+                            reflexive_addr,
+                            mapped_addr,
+                            &last_local_eps,
+                            None,
+                        );
+                        if relayed_eps != local_endpoints {
+                            local_endpoints = relayed_eps;
+                            let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                                endpoints: local_endpoints.clone(),
+                                nat_type: local_nat_type.clone(),
+                            });
+                        }
+                        if !turn_request_inflight
+                            && last_turn_retry
+                                .map(|t| now.duration_since(t) >= TURN_RETRY_COOLDOWN)
+                                .unwrap_or(true)
+                            && cmd_tx
+                                .try_send(ControlCommand::RequestTurn {
+                                    reason: "turn_disconnected".to_string(),
+                                    peer_id: None,
+                                })
+                                .is_ok()
+                        {
+                            turn_request_inflight = true;
+                            last_turn_retry = Some(now);
+                        }
+                    }
+                }
+            }
+            recv6 = udp6_read => {
+                if let Ok((n, src)) = recv6 {
+                    let pkt = &recv6_buf[..n];
+                    let now = Instant::now();
+                    let is_transport_data = n >= 32 && pkt[0] == 4;
+                    let cached_id = lookup_candidate_peer_id(src, pkt, &addr_to_peer, &wg_index_to_peer);
+                    let mut handled = false;
+                    if let Some(ref pid) = cached_id {
+                        if let Some(ap) = peers.get_mut(pid) {
+                            handled = apply_direct_rx(
+                                ap,
+                                pid,
+                                src,
+                                pkt,
+                                is_transport_data,
+                                now,
+                                &udp,
+                                udp6.as_deref(),
+                                &mut addr_to_peer,
+                                &mut wg_buf,
+                                &mut conntrack,
+                                #[cfg(any(unix, windows))]
+                                &mut async_tun,
+                                &state,
+                            ).await;
+                        }
+                    }
+                    if !handled {
+                        for (pid, ap) in peers.iter_mut() {
+                            if cached_id.as_deref() == Some(pid.as_str()) {
+                                continue;
+                            }
+                            if apply_direct_rx(
+                                ap,
+                                pid,
+                                src,
+                                pkt,
+                                is_transport_data,
+                                now,
+                                &udp,
+                                udp6.as_deref(),
+                                &mut addr_to_peer,
+                                &mut wg_buf,
+                                &mut conntrack,
+                                #[cfg(any(unix, windows))]
+                                &mut async_tun,
+                                &state,
+                            ).await {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            recv = udp.recv_from(&mut recv_buf) => {
+                if let Ok((n, src)) = recv {
+                    let pkt = &recv_buf[..n];
+                    let now = Instant::now();
+
+                    // 1. Intercept asynchronous dual-STUN probe responses before WireGuard dispatch.
+                    let mut handled_stun = false;
+                    let mut new_reflexive = false;
+                    if let Some(tx) = pending_stun_primary {
+                        if let Some(addr) = parse_stun_binding_response(pkt, &tx) {
+                            pending_stun_primary = None;
+                            stun_primary_res = Some(addr);
+                            if reflexive_addr != Some(addr) {
+                                new_reflexive = true;
+                            }
+                            reflexive_addr = Some(addr);
+                            handled_stun = true;
+                        }
+                    }
+                    if !handled_stun {
+                        if let Some(tx) = pending_stun_secondary {
+                            if let Some(addr) = parse_stun_binding_response(pkt, &tx) {
+                                pending_stun_secondary = None;
+                                stun_secondary_res = Some(addr);
+                                if reflexive_addr.is_none() {
+                                    reflexive_addr = Some(addr);
+                                    new_reflexive = true;
+                                }
+                                handled_stun = true;
+                            }
+                        }
+                    }
+                    if handled_stun {
+                        let local_ips: Vec<IpAddr> = last_local_eps
+                            .iter()
+                            .filter_map(|s| s.parse::<SocketAddr>().ok().map(|a| a.ip()))
+                            .filter(|ip| !ip.is_loopback())
+                            .collect();
+                        let new_nat = classify_nat_type(stun_primary_res, stun_secondary_res, &local_ips);
+                        let relayed = turn_session.as_ref().map(|t| t.relayed_addr);
+                        let next_eps = build_endpoint_list_with_mapped(
+                            reflexive_addr,
+                            mapped_addr,
+                            &last_local_eps,
+                            relayed,
+                        );
+                        if next_eps != local_endpoints || new_nat != local_nat_type {
+                            local_endpoints = next_eps;
+                            local_nat_type = new_nat;
+                            let _ = cmd_tx.try_send(ControlCommand::UpdateEndpoints {
+                                endpoints: local_endpoints.clone(),
+                                nat_type: local_nat_type.clone(),
+                            });
+                        }
+                        if new_reflexive {
+                            for ap in peers.values_mut() {
+                                ap.tracker.mark_roam(now);
+                                ap.birthday_spray_rounds = 0;
+                                if ap.handshake_ok && !ap.use_relay {
+                                    if let TunnResult::WriteToNetwork(ka) = ap.tunnel.encapsulate(&[], &mut wg_buf) {
+                                        let _ = send_direct_with_spray(
+                                            &udp,
+                                            udp6.as_deref(),
+                                            ka,
+                                            &ap.candidates,
+                                            false,
+                                        )
+                                        .await;
+                                        ap.tracker.record_tx(now);
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2. O(1) peer lookup via SocketAddr / WireGuard receiver_index, fallback scan on miss.
+                    let is_transport_data = n >= 32 && pkt[0] == 4;
+                    let cached_id = lookup_candidate_peer_id(src, pkt, &addr_to_peer, &wg_index_to_peer);
+                    let mut handled = false;
+                    if let Some(ref pid) = cached_id {
+                        if let Some(ap) = peers.get_mut(pid) {
+                            handled = apply_direct_rx(
+                                ap,
+                                pid,
+                                src,
+                                pkt,
+                                is_transport_data,
+                                now,
+                                &udp,
+                                udp6.as_deref(),
+                                &mut addr_to_peer,
+                                &mut wg_buf,
+                                &mut conntrack,
+                                #[cfg(any(unix, windows))]
+                                &mut async_tun,
+                                &state,
+                            ).await;
+                        }
+                    }
+                    if !handled {
+                        for (pid, ap) in peers.iter_mut() {
+                            if cached_id.as_deref() == Some(pid.as_str()) {
+                                continue;
+                            }
+                            if apply_direct_rx(
+                                ap,
+                                pid,
+                                src,
+                                pkt,
+                                is_transport_data,
+                                now,
+                                &udp,
+                                udp6.as_deref(),
+                                &mut addr_to_peer,
+                                &mut wg_buf,
+                                &mut conntrack,
+                                #[cfg(any(unix, windows))]
+                                &mut async_tun,
+                                &state,
+                            ).await {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = PathMode::Direct;
+    Ok(())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use wirebeam_core::state::{AccessRule, Protocol};
+
+    fn make_ipv4(src: [u8; 4], dst: [u8; 4], proto: u8, dst_port: u16, flags_frag: u16) -> Vec<u8> {
+        let mut p = vec![0u8; 28];
+        p[0] = 0x45;
+        p[2..4].copy_from_slice(&28u16.to_be_bytes());
+        p[6..8].copy_from_slice(&flags_frag.to_be_bytes());
+        p[8] = 64;
+        p[9] = proto;
+        p[12..16].copy_from_slice(&src);
+        p[16..20].copy_from_slice(&dst);
+        p[20..22].copy_from_slice(&50000u16.to_be_bytes());
+        p[22..24].copy_from_slice(&dst_port.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn cryptokey_routing_blocks_spoofed_src_and_wrong_dst() {
+        let peer_ip = Ipv4Addr::new(10, 13, 0, 2);
+        let self_ip = Ipv4Addr::new(10, 13, 0, 3);
+        let ok_pkt = make_ipv4([10, 13, 0, 2], [10, 13, 0, 3], 6, 443, 0);
+        let spoof_src = make_ipv4([10, 13, 0, 99], [10, 13, 0, 3], 6, 443, 0);
+        let wrong_dst = make_ipv4([10, 13, 0, 2], [10, 13, 0, 50], 6, 443, 0);
+
+        let now = Instant::now();
+        assert!(should_accept_inbound_ipv4(&ok_pkt, peer_ip, false, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&spoof_src, peer_ip, false, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&wrong_dst, peer_ip, false, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        // Even an active exit node may forward external IPs, NEVER spoof another mesh peer IP.
+        let ext_src = make_ipv4([93, 184, 216, 34], [10, 13, 0, 3], 6, 443, 0);
+        assert!(should_accept_inbound_ipv4(&ext_src, peer_ip, true, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&spoof_src, peer_ip, true, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+
+        // Exit-node server accepts internet-bound egress from peer_ip -> 1.1.1.1 only when self_is_exit_node == true,
+        // never bounces peer_ip -> another mesh IP, blocks IMDS/loopback/RFC1918, and enforces ACL rules.
+        let internet_dst = make_ipv4([10, 13, 0, 2], [1, 1, 1, 1], 6, 443, 0);
+        let imds_dst = make_ipv4([10, 13, 0, 2], [169, 254, 169, 254], 6, 80, 0);
+        let loopback_dst = make_ipv4([10, 13, 0, 2], [127, 0, 0, 1], 6, 8080, 0);
+        let rfc1918_dst = make_ipv4([10, 13, 0, 2], [192, 168, 1, 1], 6, 443, 0);
+        assert!(!should_accept_inbound_ipv4(&internet_dst, peer_ip, false, false, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(should_accept_inbound_ipv4(&internet_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&wrong_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&imds_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&loopback_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&rfc1918_dst, peer_ip, false, true, self_ip, &[], &[], &[], &RuleAction::Allow, None, now));
+        let deny_443 = vec![AccessRule {
+            id: "deny_443".into(),
+            src_tag: "*".into(),
+            dst_tag: "*".into(),
+            protocol: Protocol::Tcp,
+            port_range: "443".into(),
+            action: RuleAction::Deny,
+            priority: 1,
+            enabled: true,
+        }];
+        assert!(!should_accept_inbound_ipv4(&internet_dst, peer_ip, false, true, self_ip, &[], &[], &deny_443, &RuleAction::Allow, None, now));
+    }
+
+    #[test]
+    fn exit_node_bypass_uses_turn_server_and_selected_endpoint_only() {
+        let ctrl = vec![Ipv4Addr::new(104, 18, 0, 1)];
+        let active_ep: SocketAddr = "203.0.113.10:41820".parse().unwrap();
+        let turn_srv: SocketAddr = "162.159.192.1:3478".parse().unwrap();
+        let bypass = collect_exit_node_bypass_ips(&ctrl, Some(active_ep), Some(turn_srv));
+        assert_eq!(
+            bypass,
+            vec![
+                Ipv4Addr::new(104, 18, 0, 1),
+                Ipv4Addr::new(203, 0, 113, 10),
+                Ipv4Addr::new(162, 159, 192, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn evicts_deleted_and_unapproved_peers_from_all_maps_and_stats() {
+        use wirebeam_core::crypto::WirebeamKeypair;
+        let local_kp = WirebeamKeypair::generate();
+        let p1_kp = WirebeamKeypair::generate();
+        let p2_kp = WirebeamKeypair::generate();
+        let mk_peer = |id: &str, pubkey: &str, approved: bool| PeerInfo {
+            id: id.into(),
+            name: id.into(),
+            wg_public_key: pubkey.into(),
+            ipv4_cidr: "10.13.0.5/32".into(),
+            tags: vec![],
+            endpoints: vec![],
+            nat_type: NatType::Cone,
+            online: true,
+            approved,
+            is_exit_node: false,
+            egress_ip: None,
+        };
+        let now = Instant::now();
+        let mut peers = HashMap::new();
+        let mut wg_idx = HashMap::new();
+        let mut addr_map = HashMap::new();
+        let mut stats = HashMap::new();
+        for (idx, (id, pk)) in [("p_keep", p1_kp.public_base64()), ("p_del", p2_kp.public_base64())]
+            .into_iter()
+            .enumerate()
+        {
+            let i = (idx + 1) as u32;
+            let info = mk_peer(id, &pk, true);
+            peers.insert(
+                id.into(),
+                ActivePeer {
+                    info,
+                    tunnel: PeerTunnel::new(&local_kp, &pk, i).unwrap(),
+                    local_index: i,
+                    endpoint: None,
+                    relay_peer_addr: None,
+                    candidates: vec![],
+                    birthday_socket: None,
+                    birthday_reader: None,
+                    tracker: FallbackTracker::new(now),
+                    handshake_ok: false,
+                    use_relay: false,
+                    last_handshake_attempt: None,
+                    last_direct_probe: None,
+                    last_birthday_spray: None,
+                    birthday_spray_rounds: 0,
+                    relay_tx_bytes: 0,
+                    relay_rx_bytes: 0,
+                },
+            );
+            wg_idx.insert(i, id.into());
+            addr_map.insert(format!("203.0.113.{i}:51820").parse().unwrap(), id.into());
+            stats.insert(id.into(), PeerStats::default());
+        }
+        // Snapshot keeps only p_keep; p_del is completely deleted from snapshot.
+        let snapshot = vec![mk_peer("p_keep", &p1_kp.public_base64(), true)];
+        evict_stale_peers(&snapshot, &mut peers, &mut wg_idx, &mut addr_map, &mut stats);
+        assert!(peers.contains_key("p_keep"));
+        assert!(!peers.contains_key("p_del"));
+        assert_eq!(wg_idx.len(), 1);
+        assert_eq!(addr_map.len(), 1);
+        assert!(stats.contains_key("p_keep"));
+        assert!(!stats.contains_key("p_del"));
+    }
+
+    #[test]
+    fn scoped_egress_longest_prefix_and_return_sender() {
+        let routes = vec![
+            EgressRoute {
+                id: "r1".into(),
+                cidr: "54.0.0.0/8".into(),
+                exit_node_id: "exit_broad".into(),
+                label: "broad".into(),
+                src_tag: "*".into(),
+                enabled: true,
+            },
+            EgressRoute {
+                id: "r2".into(),
+                cidr: "54.12.34.0/24".into(),
+                exit_node_id: "exit_narrow".into(),
+                label: "narrow".into(),
+                src_tag: "prod".into(),
+                enabled: true,
+            },
+            EgressRoute {
+                id: "r3".into(),
+                cidr: "54.12.34.5/32".into(),
+                exit_node_id: "exit_disabled".into(),
+                label: "disabled".into(),
+                src_tag: "*".into(),
+                enabled: false,
+            },
+        ];
+
+        let prod_tags = vec!["prod".to_string()];
+        let dev_tags = vec!["dev".to_string()];
+        assert_eq!(
+            select_scoped_egress_peer_id(&routes, Ipv4Addr::new(54, 12, 34, 5), &prod_tags).as_deref(),
+            Some("exit_narrow")
+        );
+        // dev node does NOT match r2 (src_tag="prod"), so falls back to r1 (src_tag="*")
+        assert_eq!(
+            select_scoped_egress_peer_id(&routes, Ipv4Addr::new(54, 12, 34, 5), &dev_tags).as_deref(),
+            Some("exit_broad")
+        );
+        assert_eq!(
+            select_scoped_egress_peer_id(&routes, Ipv4Addr::new(54, 99, 1, 1), &[]).as_deref(),
+            Some("exit_broad")
+        );
+        assert_eq!(
+            select_scoped_egress_peer_id(&routes, Ipv4Addr::new(8, 8, 8, 8), &prod_tags),
+            None
+        );
+
+        assert!(is_allowed_exit_sender("exit_narrow", None, &routes));
+        assert!(!is_allowed_exit_sender("exit_disabled", None, &routes));
+        assert!(!is_allowed_exit_sender("regular_peer", None, &routes));
+        assert!(is_allowed_exit_sender("full_exit", Some("full_exit"), &routes));
+    }
+
+    #[test]
+    fn bidirectional_conntrack_allows_syn_ack_under_default_deny() {
+        let now = Instant::now();
+        let dev_ip = Ipv4Addr::new(10, 13, 0, 2);
+        let prod_ip = Ipv4Addr::new(10, 13, 0, 3);
+        let dev_tags = vec!["dev".to_string()];
+        let prod_tags = vec!["prod".to_string()];
+        let rules = vec![
+            AccessRule {
+                id: "allow_pg".into(),
+                src_tag: "dev".into(),
+                dst_tag: "prod".into(),
+                protocol: Protocol::Tcp,
+                port_range: "5432".into(),
+                action: RuleAction::Allow,
+                priority: 10,
+                enabled: true,
+            },
+            AccessRule {
+                id: "deny_all".into(),
+                src_tag: "*".into(),
+                dst_tag: "*".into(),
+                protocol: Protocol::Any,
+                port_range: "*".into(),
+                action: RuleAction::Deny,
+                priority: 999,
+                enabled: true,
+            },
+        ];
+
+        let mut ct = ConntrackTable::new();
+        // dev:51234 -> prod:5432 (inbound SYN allowed on prod)
+        let mut syn = make_ipv4([10, 13, 0, 2], [10, 13, 0, 3], 6, 5432, 0);
+        syn.resize(40, 0);
+        syn[2..4].copy_from_slice(&40u16.to_be_bytes());
+        syn[20..22].copy_from_slice(&51234u16.to_be_bytes());
+        syn[33] = 0x02; // SYN
+        assert!(should_accept_inbound_ipv4(&syn, dev_ip, false, false, prod_ip, &dev_tags, &prod_tags, &rules, &RuleAction::Allow, Some(&mut ct), now));
+
+        // prod:5432 -> dev:51234 (outbound SYN-ACK reply allowed via bidirectional conntrack despite deny_all)
+        let mut syn_ack = make_ipv4([10, 13, 0, 3], [10, 13, 0, 2], 6, 51234, 0);
+        syn_ack.resize(40, 0);
+        syn_ack[2..4].copy_from_slice(&40u16.to_be_bytes());
+        syn_ack[20..22].copy_from_slice(&5432u16.to_be_bytes());
+        syn_ack[33] = 0x12; // SYN-ACK
+        assert!(should_accept_outbound_ipv4(&syn_ack, &prod_tags, &dev_tags, &rules, &RuleAction::Allow, Some(&mut ct), now));
+
+        // Unsolicited outbound prod:55555 -> dev:80 is still denied
+        let mut unsol = make_ipv4([10, 13, 0, 3], [10, 13, 0, 2], 6, 80, 0);
+        unsol[20..22].copy_from_slice(&55555u16.to_be_bytes());
+        assert!(!should_accept_outbound_ipv4(&unsol, &prod_tags, &dev_tags, &rules, &RuleAction::Allow, Some(&mut ct), now));
+    }
+
+    #[test]
+    fn drops_fragmented_ipv4_and_enforces_self_tags_acl() {
+        let peer_ip = Ipv4Addr::new(10, 13, 0, 2);
+        let self_ip = Ipv4Addr::new(10, 13, 0, 3);
+        let rules = vec![AccessRule {
+            id: "r_deny_db".into(),
+            src_tag: "contractor".into(),
+            dst_tag: "prod".into(),
+            protocol: Protocol::Tcp,
+            port_range: "5432".into(),
+            action: RuleAction::Deny,
+            priority: 10,
+            enabled: true,
+        }];
+
+        let pkt_pg = make_ipv4([10, 13, 0, 2], [10, 13, 0, 3], 6, 5432, 0);
+        let pkt_https = make_ipv4([10, 13, 0, 2], [10, 13, 0, 3], 6, 443, 0);
+        let pkt_frag = make_ipv4([10, 13, 0, 2], [10, 13, 0, 3], 6, 5432, 0x2000);
+
+        let src_tags = vec!["contractor".to_string()];
+        let dst_tags = vec!["prod".to_string()];
+        let now = Instant::now();
+
+        assert!(!should_accept_inbound_ipv4(&pkt_pg, peer_ip, false, false, self_ip, &src_tags, &dst_tags, &rules, &RuleAction::Allow, None, now));
+        assert!(should_accept_inbound_ipv4(&pkt_https, peer_ip, false, false, self_ip, &src_tags, &dst_tags, &rules, &RuleAction::Allow, None, now));
+        assert!(!should_accept_inbound_ipv4(&pkt_frag, peer_ip, false, false, self_ip, &src_tags, &dst_tags, &rules, &RuleAction::Allow, None, now));
+
+        // Stateful conntrack allows return traffic from peer:5432 -> self:50000 when we initiated it.
+        let mut ct = ConntrackTable::new();
+        ct.record_outbound(self_ip, peer_ip, Protocol::Tcp, Some(50000), Some(5432), now);
+        // Reply swaps src/dst ports: peer:5432 -> self:50000 with valid TCP header & ACK flag (CL-12 fail-closed check).
+        let mut reply = make_ipv4([10, 13, 0, 2], [10, 13, 0, 3], 6, 50000, 0);
+        reply.resize(40, 0);
+        reply[2..4].copy_from_slice(&40u16.to_be_bytes());
+        reply[20..22].copy_from_slice(&5432u16.to_be_bytes());
+        reply[33] = 0x10; // ACK
+        let deny_all = vec![AccessRule {
+            id: "r_deny_all".into(),
+            src_tag: "*".into(),
+            dst_tag: "*".into(),
+            protocol: Protocol::Any,
+            port_range: "*".into(),
+            action: RuleAction::Deny,
+            priority: 100,
+            enabled: true,
+        }];
+        assert!(should_accept_inbound_ipv4(&reply, peer_ip, false, false, self_ip, &src_tags, &dst_tags, &deny_all, &RuleAction::Allow, Some(&mut ct), now));
+        assert!(!should_accept_inbound_ipv4(&pkt_pg, peer_ip, false, false, self_ip, &src_tags, &dst_tags, &deny_all, &RuleAction::Allow, Some(&mut ct), now));
+    }
+}

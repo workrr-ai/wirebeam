@@ -1,0 +1,67 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "wirebeam-selfhost",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v1/*", "/health", "/auth/*", "/agents/*", "/releases/*", "/.well-known/openid-configuration", "/.well-known/jwks.json", "/oauth/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wirebeam",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "RELEASES",
+      "bucket_name": "wirebeam-releases"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NETWORK_DO",
+        "class_name": "NetworkDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["NetworkDO"]
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production",
+    "WIREBEAM_EDITION": "selfhosted",
+    "DNS_ROOT_DOMAIN": "wirebeam.local",
+    "ALLOW_DEV_AUTH": "false"
+    // Optional: set one or more comma-separated wildcard domains for HTTPS edge tunnels
+    // "TUNNEL_BASE_DOMAINS": "tunnels.example.com"
+  }
+  // Optional bindings & triggers (uncomment only what you need):
+  // "ai": {
+  //   "binding": "AI"
+  // },
+  // "send_email": [
+  //   {
+  //     "name": "EMAIL"
+  //   }
+  // ],
+  // "ratelimits": [
+  //   {
+  //     "name": "RATE_LIMITER",
+  //     "namespace_id": "1001",
+  //     "simple": { "limit": 60, "period": 60 }
+  //   }
+  // ],
+  // "triggers": {
+  //   "crons": ["0 3 * * *"]
+  // }
+}

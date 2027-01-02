@@ -1,0 +1,1700 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wirebeam — Next-Generation Free Mesh Network with Superpowers</title>
+    <meta name="description" content="The evolution of WireGuard mesh VPNs: a ~10 MB Rust WireGuard mesh that's free for unlimited users and devices—with built-in App Gate VPN login, HTTPS tunnels, zero-key AI, and static egress IPs." />
+    <meta property="og:title" content="Wirebeam — Next-Generation Free Mesh Network with Superpowers" />
+    <meta property="og:description" content="The evolution of WireGuard mesh VPNs: a ~10 MB Rust WireGuard mesh that's free for unlimited users and devices—with built-in App Gate VPN login, HTTPS tunnels, zero-key AI, and static egress IPs." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://wirebeam.io" />
+    <meta property="og:image" content="https://wirebeam.io/images/og-wirebeam.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://wirebeam.io/images/og-wirebeam.png" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script>try{var t=localStorage.getItem("wb_theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;}catch(e){}</script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- ================= MARKETING LANDING VIEW ================= -->
+    <div id="landing-view" class="landing hidden">
+      <header class="site-nav">
+        <div class="nav-inner">
+          <a href="#top" class="brand">
+            <img src="/favicon.svg" alt="" class="brand-mark" width="26" height="26" />
+            <span>Wirebeam</span>
+          </a>
+          <nav class="nav-links">
+            <a href="#mesh">Mesh</a>
+            <a href="#pricing">Pricing</a>
+            <a href="#app-gate">App Gate</a>
+            <a href="#tunnels">Tunnels</a>
+            <a href="#mesh-ai">AI</a>
+            <a href="#static-egress">Static IP</a>
+            <a href="/docs">Docs</a>
+          </nav>
+          <div class="row gap">
+            <a class="btn ghost sm" href="https://github.com/workrr-ai/wirebeam" target="_blank" rel="noopener" aria-label="Wirebeam on GitHub" title="View Wirebeam on GitHub">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.4-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+              <span>GitHub</span>
+            </a>
+            <a class="btn ghost sm ava-trigger hidden" href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=help" data-hosted-ava data-workrr="help"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
+            <button class="btn ghost sm" data-open-auth="signin">Sign in</button>
+            <button class="btn primary sm" data-open-auth="start">Start free</button>
+          </div>
+        </div>
+      </header>
+
+      <main id="top">
+        <!-- HERO: Mesh First, Clean & Iconic -->
+        <section class="hero">
+          <h1 class="hero-title">
+            Next-generation free mesh<br />
+            <span class="beam-text">with superpowers.</span>
+          </h1>
+          <p class="hero-sub">
+            The evolution of WireGuard mesh: a ~10 MB MIT open-source Rust client across all 5 platforms,
+            free for unlimited users and devices&mdash;with App Gate VPN login, HTTPS tunnels, zero-key AI, and static egress IPs.
+          </p>
+
+          <div class="hero-cta">
+            <button class="btn primary lg" data-open-auth="start">Start free</button>
+            <a class="btn lg" href="/releases/Wirebeam-aarch64-apple-darwin.dmg">Download for macOS</a>
+          </div>
+          <div style="margin-bottom:24px;">
+            <button class="cli-pill" id="copy-cli-btn" title="Copy install command">
+              <span class="prompt">$</span>
+              <code>curl -fsSL https://wirebeam.io/install.sh | sh</code>
+              <span class="copy-hint" id="copy-cli-hint">Copy</span>
+            </button>
+          </div>
+
+          <div class="hero-diagram" role="region" aria-label="Wirebeam mesh core connected to HTTPS tunnels, Wirebeam AI, and Static IP Egress">
+            <div class="showcase-bar">
+              <div class="showcase-dots" aria-hidden="true">
+                <span class="dot-r"></span>
+                <span class="dot-y"></span>
+                <span class="dot-g"></span>
+              </div>
+              <div class="showcase-title">Wirebeam Mesh &middot; 10.13.0.0/16</div>
+              <span class="showcase-live"><span class="showcase-live-dot"></span>Direct WireGuard P2P &middot; 4ms &middot; 0 GB relay</span>
+            </div>
+
+            <div class="diagram-canvas">
+              <!-- Upper Band: Devices -> Mesh Core -->
+              <div class="diagram-mesh-row">
+                <div class="diagram-devices">
+                  <div class="diagram-dev-chip">
+                    <span class="diagram-dev-dot"></span>
+                    <span>MacBook Pro</span>
+                  </div>
+                  <div class="diagram-dev-chip">
+                    <span class="diagram-dev-dot"></span>
+                    <span>Linux Server</span>
+                  </div>
+                </div>
+
+                <div class="diagram-link" aria-hidden="true"></div>
+
+                <div class="diagram-core-pill">
+                  <span class="diagram-core-eyebrow">WireGuard Mesh Core</span>
+                  <strong>Unlimited Users &middot; ~10 MB Rust</strong>
+                  <span class="diagram-core-sub">Encrypted P2P &middot; BeamDNS &middot; Zero-Trust ACLs</span>
+                </div>
+
+                <div class="diagram-link" aria-hidden="true"></div>
+
+                <div class="diagram-devices">
+                  <div class="diagram-dev-chip">
+                    <span class="diagram-dev-dot"></span>
+                    <span>Windows PC</span>
+                  </div>
+                  <div class="diagram-dev-chip">
+                    <span class="diagram-dev-dot"></span>
+                    <span>iOS / Android</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 4-Branch SVG Connector -->
+              <div class="diagram-connectors" aria-hidden="true">
+                <svg viewBox="0 0 900 44" fill="none" preserveAspectRatio="none">
+                  <path d="M450 0V18" stroke="rgba(148,163,184,0.45)" stroke-width="1.5"/>
+                  <path d="M108 44V26C108 21.58 111.58 18 116 18H784C788.42 18 792 21.58 792 26V44" stroke="rgba(148,163,184,0.38)" stroke-width="1.5"/>
+                  <path d="M336 18V44" stroke="rgba(148,163,184,0.4)" stroke-width="1.5"/>
+                  <path d="M564 18V44" stroke="rgba(148,163,184,0.4)" stroke-width="1.5"/>
+                  <circle cx="450" cy="18" r="3.5" fill="#60a5fa"/>
+                  <circle cx="108" cy="42" r="3" fill="#fbbf24"/>
+                  <circle cx="336" cy="42" r="3" fill="#34d399"/>
+                  <circle cx="564" cy="42" r="3" fill="#818cf8"/>
+                  <circle cx="792" cy="42" r="3" fill="#60a5fa"/>
+                </svg>
+              </div>
+
+              <!-- Lower Band: 4 Superpowers -->
+              <div class="diagram-powers">
+                <div class="diagram-power-card power-gate">
+                  <div class="diagram-power-head">
+                    <span class="diagram-power-label">App Gate</span>
+                    <span class="showcase-pill amber">Workers &amp; OIDC</span>
+                  </div>
+                  <code class="diagram-cmd">127.0.0.1 attest</code>
+                  <div class="diagram-power-result">VPN-Gated Apps</div>
+                  <span class="diagram-power-note">Protect Workers &amp; web apps &middot; Zero passwords</span>
+                </div>
+
+                <div class="diagram-power-card power-tunnel">
+                  <div class="diagram-power-head">
+                    <span class="diagram-power-label">HTTPS Tunnels</span>
+                    <span class="showcase-pill ok">Auto-TLS</span>
+                  </div>
+                  <code class="diagram-cmd">$ wirebeam share 3000</code>
+                  <div class="diagram-power-result">*.wirebeam.app</div>
+                  <span class="diagram-power-note">Custom domains &middot; Private by default</span>
+                </div>
+
+                <div class="diagram-power-card power-ai">
+                  <div class="diagram-power-head">
+                    <span class="diagram-power-label">Zero-Key AI</span>
+                    <span class="showcase-pill indigo">Private &middot; No keys</span>
+                  </div>
+                  <code class="diagram-cmd">http://ai.acme.wirebeam.io/v1</code>
+                  <div class="diagram-power-result">65 Models</div>
+                  <span class="diagram-power-note">Mesh-only &middot; Claude &middot; GPT &middot; Gemini &middot; Spend caps</span>
+                </div>
+
+                <div class="diagram-power-card power-egress">
+                  <div class="diagram-power-head">
+                    <span class="diagram-power-label">Static IP</span>
+                    <span class="showcase-pill blue">CIDR</span>
+                  </div>
+                  <code class="diagram-cmd">1-click VPS / AWS</code>
+                  <div class="diagram-power-result">198.51.100.42</div>
+                  <span class="diagram-power-note">Allowlisted CIDRs only &middot; Rest direct</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 1: BETTER THAN LEGACY MESH VPNS -->
+        <section id="mesh" class="section">
+          <div class="section-head">
+            <span class="eyebrow">The Evolution of WireGuard Mesh</span>
+            <h2>Better at the mesh game. Before the superpowers even start.</h2>
+            <p class="muted">Rebuilt from scratch in Rust and Cloudflare Workers&mdash;faster, lighter, zero HuJSON, and free for unlimited users.</p>
+          </div>
+
+          <div class="evo-grid">
+            <article class="card evo-card">
+              <div class="evo-stat-row">
+                <span class="evo-win">~10 MB Rust</span>
+                <span class="evo-vs">vs. ~60 MB Go</span>
+              </div>
+              <h3>Ultra-light client on all 5 platforms.</h3>
+              <p>Runs on macOS, Linux, Windows, iOS &amp; Android&mdash;and coexists cleanly alongside other VPNs (<code>10.13.0.0/16</code>).</p>
+            </article>
+            <article class="card evo-card">
+              <div class="evo-stat-row">
+                <span class="evo-win">$0 / mo</span>
+                <span class="evo-vs">vs. $8/user/mo</span>
+              </div>
+              <h3>Unlimited users, devices &amp; direct P2P.</h3>
+              <p>No per-seat tax, ever. Direct WireGuard traffic never touches our servers.</p>
+            </article>
+            <article class="card evo-card">
+              <div class="evo-stat-row">
+                <span class="evo-win">Visual ACLs</span>
+                <span class="evo-vs">vs. HuJSON files</span>
+              </div>
+              <h3>Zero-Trust without editing JSON.</h3>
+              <p>Point-and-click tag rules, stateful conntrack, and 1-click Default-Deny.</p>
+            </article>
+            <article class="card evo-card">
+              <div class="evo-stat-row">
+                <span class="evo-win">1-Click MIT</span>
+                <span class="evo-vs">vs. VPS control server</span>
+              </div>
+              <h3>Self-host free on Cloudflare.</h3>
+              <p>One command deploys the entire control plane to your own Cloudflare account&mdash;zero servers to babysit.</p>
+            </article>
+          </div>
+
+          <div id="compare" class="card compact-vs">
+            <div class="table-wrap">
+              <table class="vs-table">
+                <thead>
+                  <tr>
+                    <th>Wirebeam vs. Legacy Mesh VPNs</th>
+                    <th class="vs-wb">Wirebeam</th>
+                    <th>Legacy Mesh VPNs</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>10-person team</strong></td>
+                    <td class="vs-wb">$0&ndash;$20/mo flat</td>
+                    <td>$80/mo ($8/user)</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Self-hosting</strong></td>
+                    <td class="vs-wb">1-click Cloudflare (MIT)</td>
+                    <td>Separate VPS server</td>
+                  </tr>
+                  <tr>
+                    <td><strong>App Gate (Workers &amp; OIDC)</strong></td>
+                    <td class="vs-wb">Built-in live VPN gate</td>
+                    <td>External IdP required</td>
+                  </tr>
+                  <tr>
+                    <td><strong>HTTPS Tunnels</strong></td>
+                    <td class="vs-wb">Private or public + custom domains</td>
+                    <td>Public only</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Built-in AI</strong></td>
+                    <td class="vs-wb">65 models, zero keys</td>
+                    <td>Not included</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Client size</strong></td>
+                    <td class="vs-wb">~10 MB Rust</td>
+                    <td>~40&ndash;80 MB Go</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 2: FREE FOREVER VS. HOSTED PRO -->
+        <section id="pricing" class="section">
+          <div class="section-head">
+            <span class="eyebrow">Free Forever &amp; Pro</span>
+            <h2>Start free forever. Upgrade only when you need more.</h2>
+            <p class="muted">No credit card. No per-seat tax. Direct peer-to-peer traffic is always free and unlimited.</p>
+          </div>
+
+          <div class="pricing-grid-2">
+            <div class="card price-card">
+              <div class="price-tier">Free Forever</div>
+              <div class="price-amount">$0<span>/month &middot; no card</span></div>
+              <p class="muted">Everything most developers, homelabs, and small teams need&mdash;free with no time limit.</p>
+              <ul class="price-list">
+                <li>Unlimited users &amp; devices (incl. username-only invites)</li>
+                <li>Unlimited direct WireGuard P2P (macOS, Linux, Windows, iOS &amp; Android)</li>
+                <li>HTTPS Tunnels (<code>*.wirebeam.app</code> &amp; <code>*.wirebeam.dev</code>, private or public)</li>
+                <li>Unlimited exit nodes &amp; Scoped Static IP Egress</li>
+                <li>5 GB/mo hard-capped relay &amp; tunnel data (direct P2P is 0 GB)</li>
+                <li>Visual ACLs, Default-Deny Zero-Trust &amp; BeamDNS</li>
+              </ul>
+              <button class="btn full" data-open-auth="start">Start free</button>
+            </div>
+
+            <div class="card price-card featured">
+              <div class="featured-pill">No seat tax</div>
+              <div class="price-tier">Hosted Pro</div>
+              <div class="price-amount">$20<span>/month &middot; flat</span></div>
+              <div class="price-plus-lead">Everything in Free Forever, plus:</div>
+              <ul class="price-list">
+                <li><strong>100 GB/mo</strong> hard-capped relay &amp; tunnel data (20&times; more bandwidth)</li>
+                <li><strong>App Gate &amp; OIDC SSO</strong> (lock Cloudflare Workers &amp; web apps behind your live VPN, zero DNS changes)</li>
+                <li><strong>Custom Tunnel Domains</strong> (<code>app.yourdomain.com</code> with auto-TLS)</li>
+                <li><strong>Wirebeam AI</strong> (65 models at <code>http://ai.&lt;network&gt;.wirebeam.io/v1</code>, private mesh-only, zero API keys, tag budgets &amp; RPM caps)</li>
+                <li><strong>BYO Cloudflare (BYOC)</strong> &mdash; connect your own Cloudflare account ($0 AI fee &amp; auto DNS)</li>
+                <li><strong>Pro Reports, Audit Logs &amp; CSV/JSON Exports</strong> (per-device relay &amp; AI spend breakdowns)</li>
+              </ul>
+              <button class="btn accent full" data-open-auth="start">Upgrade to Pro</button>
+            </div>
+          </div>
+
+          <div class="card selfhost-banner">
+            <div class="stack" style="gap:4px;">
+              <div class="row gap" style="flex-wrap:wrap;">
+                <strong style="font-size:1.05rem;">Self-Hosted Core (MIT) &mdash; $0 forever</strong>
+                <span class="badge ok">Open-source core</span>
+              </div>
+              <span class="muted">Deploy the MIT control plane to your own Cloudflare account in 1 command. Unlimited users, devices, P2P WireGuard, BeamDNS, ACLs, Static Egress &amp; HTTPS Tunnels. Cloud Pro features (App Gate, Wirebeam AI, Custom Domains, BYOC &amp; Reports) are exclusive to Wirebeam Cloud.</span>
+            </div>
+            <a class="btn" href="/docs#self-host">Self-host in 1 click</a>
+          </div>
+
+          <!-- Compact 2-block Relay Explainer -->
+          <div class="relay-explainer-grid">
+            <div class="card relay-explainer-card">
+              <div class="row between" style="flex-wrap:wrap;gap:8px;">
+                <span class="badge ok">~95% Direct &middot; 0 GB</span>
+                <span class="muted" style="font-size:0.8rem;">Relay is fallback only</span>
+              </div>
+              <div class="stack" style="gap:8px;">
+                <div class="relay-split-bar" role="img" aria-label="Typical traffic: 95 percent direct unlimited, 5 percent relay fallback">
+                  <div class="relay-split-p2p"></div>
+                  <div class="relay-split-turn"></div>
+                </div>
+                <div class="relay-split-legend">
+                  <span><span class="relay-dot p2p"></span><strong>~95% Direct P2P</strong> (0 GB)</span>
+                  <span><span class="relay-dot turn"></span><strong>~5% Relay fallback</strong></span>
+                </div>
+              </div>
+              <p class="muted" style="margin:0;font-size:0.86rem;line-height:1.5;">
+                Direct WireGuard traffic and local Wirebeam AI never count. Relay only kicks in behind strict hotel or office firewalls.
+              </p>
+            </div>
+
+            <div class="card relay-explainer-card">
+              <div class="row between" style="flex-wrap:wrap;gap:8px;">
+                <span class="badge accent">Hard-capped &middot; Zero surprise bills</span>
+                <span class="muted" style="font-size:0.8rem;">What 100 GB covers</span>
+              </div>
+              <div class="relay-stats-row">
+                <div><strong>~50,000+ hrs</strong><span>Relayed SSH</span></div>
+                <div><strong>~25M+</strong><span>API calls</span></div>
+                <div><strong style="color:var(--ok-ink);">Unlimited</strong><span>Direct P2P (0 GB)</span></div>
+              </div>
+              <p class="muted" style="margin:0;font-size:0.86rem;line-height:1.5;">
+                Hit the cap? Relay pauses cleanly until renewal&mdash;direct P2P and BYO static IPs keep running.
+              </p>
+            </div>
+          </div>
+
+          <div class="pricing-extra">
+            <div class="muted">
+              <strong>Enterprise:</strong> Custom limits, SSO &amp; SLA &mdash; <a href="mailto:enterprise@wirebeam.io" style="color:var(--accent);font-weight:500;">enterprise@wirebeam.io</a>
+            </div>
+            <div class="muted">
+              <a href="https://github.com/sponsors/workrr-ai" target="_blank" rel="noopener" style="color:var(--accent);font-weight:500;">Sponsor on GitHub</a>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 3: FEATURE DEEP DIVES -->
+        <section id="extras" class="section">
+          <div class="section-head">
+            <span class="eyebrow">Feature Deep Dives</span>
+            <h2>How the four superpowers work.</h2>
+            <p class="muted">Built straight into your ~10 MB WireGuard daemon&mdash;no extra subscriptions, no API keys on disk, no router setup.</p>
+          </div>
+
+          <div class="sexy-stack">
+            <!-- 1. App Gate (Cloudflare Workers & Web Apps) -->
+            <div id="app-gate" class="sexy-row">
+              <div class="stack gap-lg">
+                <span class="eyebrow">App Gate &middot; Cloudflare Workers &amp; OIDC</span>
+                <h3>Lock down Cloudflare Workers &amp; web apps behind your live VPN.</h3>
+                <p class="muted">Locking a Cloudflare Worker behind a real WireGuard VPN used to mean enterprise Access seats or fragile IP allowlists. <strong>App Gate</strong> solves it cleanly: drop 10 lines of standard OIDC in front of any Cloudflare Worker or web app with zero DNS changes. Your local daemon attests a live, approved device (<code>wb_device_gate: true</code>) and tags automatically&mdash;if the VPN is off, users get a branded <strong>VPN Required</strong> screen that auto-unlocks when they connect.</p>
+                <div class="sexy-pills">
+                  <span class="badge">Cloudflare Workers &amp; any OIDC app</span>
+                  <span class="badge accent">Hosted Pro</span>
+                  <span class="badge ok">Keep your own login or Full SSO</span>
+                  <span class="badge">Zero DNS changes</span>
+                </div>
+                <div><a class="btn ghost sm" href="/docs#sso-apps">App Gate docs &rarr;</a></div>
+              </div>
+              <div class="dark-code-card">
+                <div class="term-comment">// Drop in front of any Cloudflare Worker &mdash; zero DNS changes</div>
+                <div><span class="term-indigo">export default</span> {</div>
+                <div>&nbsp;&nbsp;<span class="term-indigo">async</span> fetch(req: Request, env: Env) {</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">const</span> session = <span class="term-indigo">await</span> verifyWirebeamCookie(req, env.WB_JWKS_URL);</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">if</span> (!session?.wb_device_gate) {</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-comment">// Attests local daemon (127.0.0.1) &mdash; Chrome, Safari &amp; Firefox</span></div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">return</span> Response.redirect(wirebeamAuthorizeUrl(env, req.url), <span class="term-cyan">302</span>);</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;}</div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-ok">// Live VPN + device tags verified (session.wb_tags)</span></div>
+                <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="term-indigo">return</span> handleYourApp(req, session);</div>
+                <div>&nbsp;&nbsp;}</div>
+                <div>};</div>
+              </div>
+            </div>
+
+            <!-- 2. HTTPS Tunnels -->
+            <div id="tunnels" class="sexy-row reverse">
+              <div class="dark-code-card">
+                <div class="term-comment"># Private link (team sign-in required)</div>
+                <div><span class="term-prompt">$</span> wirebeam share 3000 --slug app</div>
+                <div class="term-ok">&#10003; <span class="term-cyan">https://app-myteam.wirebeam.app</span></div>
+                <div class="term-spacer"></div>
+                <div class="term-comment"># Public webhook or client demo</div>
+                <div><span class="term-prompt">$</span> wirebeam share 8080 --slug demo --domain wirebeam.dev --public</div>
+                <div class="term-ok">&#10003; <span class="term-cyan">https://demo-myteam.wirebeam.dev</span></div>
+              </div>
+              <div class="stack gap-lg">
+                <span class="eyebrow">HTTPS Tunnels</span>
+                <h3>Share localhost with one link.</h3>
+                <p class="muted">Turn any local port into a real <code>https://*.wirebeam.app</code> link. Private to your team by default, or public for demos and webhooks&mdash;plus custom domains (<code>app.yourdomain.com</code>) on Hosted Pro (self-hosted uses your Worker's own <code>TUNNEL_BASE_DOMAINS</code>).</p>
+                <div class="sexy-pills">
+                  <span class="badge">*.wirebeam.app &amp; .dev (Free)</span>
+                  <span class="badge accent">Custom domains (Pro)</span>
+                  <span class="badge ok">Private by default</span>
+                </div>
+                <div><a class="btn ghost sm" href="/docs#tunnels">Tunnel docs &rarr;</a></div>
+              </div>
+            </div>
+
+            <!-- 3. Wirebeam AI -->
+            <div id="mesh-ai" class="sexy-row">
+              <div class="stack gap-lg">
+                <span class="eyebrow">Wirebeam AI &middot; Hosted Pro</span>
+                <h3>65 AI models. Zero API keys.</h3>
+                <p class="muted">Point any OpenAI SDK to your private BeamDNS hostname <code>http://ai.&lt;network&gt;.wirebeam.io/v1</code> (never public DNS). Your device logs in automatically&mdash;with tag spend caps and per-model RPM limits so agents never burn your card.</p>
+                <div class="sexy-pills">
+                  <span class="badge accent">Claude &middot; GPT &middot; Gemini &middot; DeepSeek</span>
+                  <span class="badge">Spend caps</span>
+                  <span class="badge">0% markup with BYOC &middot; 5% fee on Hosted credits</span>
+                </div>
+                <div><a class="btn ghost sm" href="/docs#wirebeam-ai">AI docs &rarr;</a></div>
+              </div>
+              <div class="dark-code-card">
+                <div class="term-comment">// Any OpenAI SDK &mdash; zero keys on disk</div>
+                <div><span class="term-indigo">const</span> ai = <span class="term-indigo">new</span> OpenAI({</div>
+                <div>&nbsp;&nbsp;baseURL: <span class="term-cyan">"http://ai.acme.wirebeam.io/v1"</span>,</div>
+                <div>&nbsp;&nbsp;apiKey: <span class="term-dim">"wirebeam"</span> <span class="term-comment">// ignored</span></div>
+                <div>});</div>
+                <div class="term-spacer"></div>
+                <div class="term-dim">wb/claude &middot; wb/gpt &middot; wb/gemini &middot; wb/deepseek</div>
+              </div>
+            </div>
+
+            <!-- 4. Static IP Egress -->
+            <div id="static-egress" class="sexy-row reverse">
+              <div class="dark-code-card">
+                <div class="term-comment"># Launch on any VPS in one line</div>
+                <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/exit.sh | sudo sh</div>
+                <div class="term-spacer"></div>
+                <div class="term-comment"># Route only allowlisted IPs</div>
+                <div class="term-ok">&#10003; prod-db <span class="term-cyan">203.0.113.0/24</span> &rarr; 198.51.100.42</div>
+                <div class="term-dim">&nbsp;&nbsp;Everything else stays fast &amp; direct.</div>
+              </div>
+              <div class="stack gap-lg">
+                <span class="eyebrow">Static IP Egress</span>
+                <h3>One static IP for your whole team.</h3>
+                <p class="muted">Need an allowlisted IP for a bank API or database? Launch your own cheap VPS in one click and route only those IPs through it&mdash;everything else stays fast and direct.</p>
+                <div class="sexy-pills">
+                  <span class="badge">1-click AWS / Linux / Docker</span>
+                  <span class="badge">Route only what needs it</span>
+                  <span class="badge ok">Free (cost of your VPS)</span>
+                </div>
+                <div><a class="btn ghost sm" href="/docs#static-egress">Static IP docs &rarr;</a></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <div class="nav-inner">
+          <div class="row gap">
+            <img src="/favicon.svg" alt="" width="20" height="20" />
+            <span class="muted">Wirebeam</span>
+          </div>
+          <div class="row gap" style="flex-wrap:wrap;">
+            <a href="/docs" class="muted">Docs</a>
+            <a href="/security" class="muted">Security</a>
+            <a href="/privacy" class="muted">Privacy</a>
+            <a href="/terms" class="muted">Terms</a>
+            <a href="/health" class="muted">Status</a>
+            <a href="https://github.com/workrr-ai/wirebeam" target="_blank" rel="noopener" class="muted">GitHub</a>
+            <button class="link-btn muted" data-open-auth="signin">Console</button>
+          </div>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ================= AUTH MODAL ================= -->
+    <dialog id="auth-modal" class="modal">
+      <div class="stack gap-lg">
+        <div class="row between">
+          <div class="brand">
+            <img src="/favicon.svg" alt="" width="24" height="24" />
+            <span>Sign in to Wirebeam</span>
+          </div>
+          <button type="button" id="close-auth-modal" class="btn ghost sm" aria-label="Close">✕</button>
+        </div>
+        <p id="auth-desc" class="muted" style="margin:0;">We'll email you a one-click sign-in link and 6-digit code. No password needed.</p>
+        <form id="auth-form" class="stack">
+          <label>
+            <span>Email address</span>
+            <input id="auth-email" type="email" required placeholder="you@company.com" autocomplete="email" />
+          </label>
+          <button type="submit" id="auth-send-btn" class="btn primary full">Send sign-in link</button>
+        </form>
+        <form id="auth-verify-form" class="stack hidden">
+          <label>
+            <span>6-digit code from your email</span>
+            <input id="auth-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code" style="letter-spacing:0.2em;text-align:center;font-family:ui-monospace,monospace;font-size:1.1rem;" />
+          </label>
+          <button type="submit" class="btn primary full">Verify &amp; sign in</button>
+          <button type="button" id="auth-back-btn" class="btn ghost sm">Use a different email</button>
+        </form>
+        <div id="auth-msg" class="notice hidden"></div>
+      </div>
+    </dialog>
+
+    <!-- ================= DASHBOARD VIEW ================= -->
+    <div id="app-view" class="shell hidden">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="/favicon.svg" alt="" width="24" height="24" />
+          <span>Wirebeam</span>
+        </div>
+
+        <nav class="nav">
+          <div class="nav-network-row">
+            <button
+              type="button"
+              id="network-nav-btn"
+              class="nav-item nav-network-main"
+              data-tip-title="Isolated Mesh Network"
+              data-tip="Each network has its own private IP subnet, BeamDNS suffix, peer map, and access ruleset inside an isolated Durable Object. Click to switch networks."
+              data-tip-doc="teams-networks"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.7 7.2 6.3 15.8M13.3 7.2l4.4 8.6M7.5 18h9"/></svg>
+              <span class="nav-network-text">
+                <span class="nav-network-label">Network</span>
+                <span id="network-active-name" class="nav-network-sub truncate">—</span>
+              </span>
+            </button>
+            <div class="nav-network-actions">
+              <button
+                type="button"
+                id="switch-network-btn"
+                class="nav-icon-btn"
+                aria-label="Switch network"
+                title="Switch network"
+                data-tip-title="Switch Network"
+                data-tip="Choose another isolated mesh network."
+                data-tip-doc="teams-networks"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16 3 12l4-4"/><path d="M3 12h18"/><path d="m17 8 4 4-4 4"/></svg>
+              </button>
+              <button
+                type="button"
+                id="new-network-btn"
+                class="nav-icon-btn"
+                aria-label="Create new network"
+                title="Create new network"
+                data-tip-title="New Network"
+                data-tip="Create a separate isolated mesh for homelab, staging, production, or personal devices."
+                data-tip-doc="teams-networks"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="pro-nav-top-slot" style="display:contents"></div>
+          <button class="nav-item active" data-tab="devices">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <span>Devices</span>
+          </button>
+          <div id="pro-nav-ai-slot" style="display:contents"></div>
+          <div class="nav-group-label">Networking</div>
+          <button class="nav-item" data-tab="rules">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+            <span>Access Rules</span>
+          </button>
+          <button class="nav-item" data-tab="egress">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Static Egress</span>
+          </button>
+          <button class="nav-item" data-tab="tunnels">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>HTTPS Tunnels</span>
+          </button>
+          <div id="pro-nav-apps-slot" style="display:contents"></div>
+          <button class="nav-item" data-tab="dns">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+            <span>BeamDNS</span>
+          </button>
+          <div class="nav-group-label">Workspace</div>
+          <button class="nav-item" data-tab="keys">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 3-9.6 9.6M15.5 8.5l3 3"/></svg>
+            <span>Setup Keys</span>
+          </button>
+          <button class="nav-item" data-tab="team">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Team</span>
+          </button>
+          <div id="pro-nav-billing-slot" style="display:contents"></div>
+          <button class="nav-item" data-tab="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
+
+        <div id="pro-sidebar-meter-slot" style="display:contents"></div>
+        <div class="sidebar-footer">
+          <div id="user-email" class="caption truncate"></div>
+          <div class="sidebar-footer-actions">
+            <button type="button" id="theme-toggle-btn" class="nav-icon-btn" aria-label="Toggle dark mode" title="Toggle theme">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            </button>
+            <button type="button" id="logout-btn" class="nav-icon-btn" aria-label="Sign out" title="Sign out">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <h2 id="page-title">Devices</h2>
+            <p id="page-subtitle" class="muted"></p>
+          </div>
+          <div class="row gap" style="align-items:center;">
+            <a href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=support" id="topbar-ava-btn" class="topbar-support-btn ava-trigger hidden" data-hosted-ava data-workrr="support" title="Ask Ava for help or contact support"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
+            <button type="button" id="topbar-support-btn" class="topbar-support-btn" data-tab="docs" title="Docs, guides &amp; support">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="m4.93 4.93 4.24 4.24M14.83 9.17l4.24-4.24M14.83 14.83l4.24 4.24M9.17 14.83l-4.24 4.24"/></svg>
+              <span>Support</span>
+            </button>
+            <span id="plan-badge" class="badge">Free</span>
+          </div>
+        </header>
+
+        <div id="toast" class="toast hidden"></div>
+
+        <!-- Devices Tab -->
+        <section id="tab-devices" class="tab-panel">
+          <div id="finish-setup-card" class="card setup-checklist-card hidden">
+            <div class="row between wrap gap">
+              <div class="stack" style="gap:3px;">
+                <div class="row wrap gap" style="align-items:center;">
+                  <strong style="font-size:0.96rem;">Finish setting up <span id="setup-net-name">your network</span></strong>
+                  <span id="setup-progress-badge" class="badge">0 of 6 done</span>
+                </div>
+                <span class="caption muted" id="setup-subtitle">Complete these steps to unlock tunnels, alerts, and Pro features.</span>
+              </div>
+              <div class="row gap" style="align-items:center;">
+                <button type="button" id="open-wizard-btn" class="btn sm">Open Setup Wizard</button>
+                <button type="button" id="dismiss-setup-checklist-btn" class="btn ghost sm">Dismiss &times;</button>
+              </div>
+            </div>
+            <div class="setup-progress-track">
+              <div id="setup-progress-fill" class="setup-progress-fill" style="width:0%;"></div>
+            </div>
+            <div id="setup-checklist-grid" class="setup-checklist-grid"></div>
+          </div>
+
+          <div id="devices-kpis" class="kpi-grid">
+            <div class="kpi-card">
+              <div class="label-with-tip">
+                <span class="kpi-label">Online Devices</span>
+                <button type="button" class="tip-btn" aria-label="About online devices" data-tip-title="Online Devices" data-tip="Devices currently connected to this network's live control stream with an active daemon." data-tip-doc="devices-guide">?</button>
+              </div>
+              <strong class="kpi-value" id="kpi-online">—</strong>
+              <span class="kpi-sub" id="kpi-online-sub">Loading fleet...</span>
+            </div>
+            <div class="kpi-card">
+              <div class="label-with-tip">
+                <span class="kpi-label">Relay Used</span>
+                <button type="button" class="tip-btn" aria-label="About relay usage" data-tip-title="Relay Fallback Data" data-tip="Encrypted TURN traffic relayed when UDP hole-punching is blocked. Direct WireGuard P2P traffic never counts." data-tip-doc="networking-relay">?</button>
+              </div>
+              <strong class="kpi-value" id="kpi-relay">—</strong>
+              <span class="kpi-sub" id="kpi-relay-sub">Direct P2P unlimited</span>
+            </div>
+            <div class="kpi-card">
+              <div class="label-with-tip">
+                <span class="kpi-label">Active Rules</span>
+                <button type="button" class="tip-btn" aria-label="About access rules" data-tip-title="Active Access Rules" data-tip="Tag-and-port firewall rules enforced deterministically in Rust on every connected device." data-tip-doc="access-rules">?</button>
+              </div>
+              <strong class="kpi-value" id="kpi-rules">—</strong>
+              <span class="kpi-sub" id="kpi-rules-sub">Access control policies</span>
+            </div>
+            <div class="kpi-card">
+              <div class="label-with-tip">
+                <span class="kpi-label">Exit Nodes</span>
+                <button type="button" class="tip-btn" aria-label="About exit nodes" data-tip-title="Exit Nodes" data-tip="Owned devices toggled on to route all internet traffic from other peers (unlimited on every plan)." data-tip-doc="exit-nodes">?</button>
+              </div>
+              <strong class="kpi-value" id="kpi-exits">—</strong>
+              <span class="kpi-sub" id="kpi-exits-sub">Optional internet routing</span>
+            </div>
+          </div>
+
+          <div id="devices-onboarding" class="card hidden">
+            <div class="card-head">
+              <div>
+                <h3>Connect a device</h3>
+                <p class="card-desc">Install Wirebeam in under a minute on macOS, Linux, or Windows.</p>
+              </div>
+              <button id="goto-keys-btn" class="btn sm">Create setup key</button>
+            </div>
+            <div class="steps-grid">
+              <div class="step-card">
+                <div class="row gap"><span class="step-num">1</span><strong>Install &amp; connect</strong></div>
+                <div class="row wrap gap">
+                  <a class="btn primary sm" href="/releases/Wirebeam-aarch64-apple-darwin.dmg">Download macOS (.dmg)</a>
+                </div>
+                <div class="code-box" style="padding:10px 12px;">curl -fsSL https://wirebeam.io/install.sh | sh</div>
+                <div class="caption">Windows (PowerShell Admin): <code>irm https://wirebeam.io/install.ps1 | iex</code></div>
+              </div>
+              <div class="step-card">
+                <div class="row gap"><span class="step-num">2</span><strong>One command to join</strong></div>
+                <div id="quick-join-cmd" class="code-box" style="padding:10px 12px;">wirebeam up</div>
+                <div class="caption">Interactive login for laptops, or create a Setup Key for a 1-line headless command.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Devices in this network</h3>
+                <p class="card-desc">Click any IP or DNS name to copy. Approve new machines and toggle optional exit nodes.</p>
+              </div>
+              <div class="row gap">
+                <button id="toggle-add-device-btn" class="btn primary sm">+ Add device</button>
+                <button id="refresh-devices-btn" class="btn sm">Refresh</button>
+              </div>
+            </div>
+            <div class="filter-bar">
+              <input id="device-search" class="filter-search" type="search" placeholder="Search name, IP, OS, or tag..." />
+              <div class="chip-row">
+                <button type="button" class="chip active" data-device-filter="all">All</button>
+                <button type="button" class="chip" data-device-filter="online">Online</button>
+                <button type="button" class="chip" data-device-filter="offline">Offline</button>
+                <button type="button" class="chip" data-device-filter="pending">Pending</button>
+              </div>
+            </div>
+            <div class="table-wrap devices-table-wrap">
+              <table class="devices-table">
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th><span class="th-with-tip">Private IP <button type="button" class="tip-btn" aria-label="About Private IP" data-tip-title="Private Mesh IP" data-tip="Assigned automatically from the network subnet (default 10.13.0.0/16). Click any IP badge to copy." data-tip-doc="devices-guide">?</button></span></th>
+                    <th><span class="th-with-tip">Status <button type="button" class="tip-btn" aria-label="About Status" data-tip-title="Connection Status" data-tip="Shows whether the device's daemon is currently connected to the live signaling stream." data-tip-doc="troubleshooting">?</button></span></th>
+                    <th><span class="th-with-tip">Tags <button type="button" class="tip-btn" aria-label="About Tags" data-tip-title="Device Tags" data-tip="Labels inherited from Setup Keys (e.g. server, db, ci) used to target Access Rules." data-tip-doc="access-rules">?</button></span></th>
+                    <th><span class="th-with-tip">Approval <button type="button" class="tip-btn" aria-label="About Approval" data-tip-title="Zero-Trust Approval" data-tip="Pending devices cannot exchange mesh traffic until approved by an admin." data-tip-doc="devices-guide">?</button></span></th>
+                    <th><span class="th-with-tip">Exit Node <button type="button" class="tip-btn" aria-label="About Exit Node" data-tip-title="Exit Node" data-tip="Allow other peers to route all internet traffic through this device using `wirebeam exit-node <name>`." data-tip-doc="exit-nodes">?</button></span></th>
+                    <th style="width:44px;"></th>
+                  </tr>
+                </thead>
+                <tbody id="devices-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Reports Tab -->
+        <div id="pro-panel-reports-slot" style="display:contents"></div>
+
+        <!-- Access Rules Tab -->
+        <section id="tab-rules" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Active rules</h3>
+                <p class="card-desc">Evaluated top-to-bottom by priority on every device.</p>
+              </div>
+              <div class="row wrap gap">
+                <label class="row gap" style="align-items:center; white-space:nowrap;">
+                  <span class="caption">Default policy</span>
+                  <select id="default-policy-select" style="width:auto;">
+                    <option value="allow">Allow unmatched</option>
+                    <option value="deny">Deny unmatched (Zero-Trust)</option>
+                  </select>
+                </label>
+                <button type="button" id="open-rule-modal-btn" class="btn primary sm">+ Add Rule</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th><span class="th-with-tip">Priority <button type="button" class="tip-btn" aria-label="About Priority" data-tip-title="Evaluation Order" data-tip="Rules are evaluated top-to-bottom from lowest priority number to highest. First match wins." data-tip-doc="access-rules">?</button></span></th>
+                    <th>Action</th>
+                    <th>From → To</th>
+                    <th>Port</th>
+                    <th>Description</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="rules-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Static Egress Tab -->
+        <section id="tab-egress" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Static Egress Nodes</h3>
+                <p class="card-desc">BYO-cloud Linux exit nodes with fixed public IPv4s.</p>
+              </div>
+              <button type="button" id="open-egress-deploy-btn" class="btn primary sm">+ Deploy Node</button>
+            </div>
+            <div id="egress-deploy-panel" class="inline-panel hidden stack">
+              <div class="row between">
+                <div>
+                  <strong style="font-size:0.94rem;">Deploy static egress node</strong>
+                  <div class="caption">Mint a single-use, pre-approved exit-node key for a Linux VM.</div>
+                </div>
+                <button type="button" id="close-egress-deploy-btn" class="btn ghost sm" aria-label="Close">✕</button>
+              </div>
+              <form id="egress-deploy-form" class="form-grid-3">
+                <label>
+                  <span class="label-with-tip">Node label <button type="button" class="tip-btn" aria-label="About node label" data-tip-title="Node Label" data-tip="Hostname and label for the Linux exit node VM (e.g. us-east-egress)." data-tip-doc="exit-nodes">?</button></span>
+                  <input id="egress-node-label" placeholder="us-east-egress" required maxlength="64" />
+                </label>
+                <label>
+                  <span class="label-with-tip">Optional tag <button type="button" class="tip-btn" aria-label="About optional tag" data-tip-title="Optional Tag" data-tip="ACL tag automatically assigned to this exit node (e.g. egress) so Access Rules and Scoped Routes can target it." data-tip-doc="access-rules">?</button></span>
+                  <input id="egress-node-tag" placeholder="egress" maxlength="32" />
+                </label>
+                <div class="row" style="align-items:flex-end;">
+                  <button type="submit" class="btn primary">Generate Deploy Kit</button>
+                </div>
+              </form>
+              <div id="egress-deploy-kit" class="hidden stack" style="gap:10px;"></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Node</th>
+                    <th>Status</th>
+                    <th><span class="th-with-tip">Detected Public IP <button type="button" class="tip-btn" aria-label="About detected public IP" data-tip-title="Detected Public IP" data-tip="Public IPv4 address observed from this exit node's outbound connection — whitelist this IP in partner firewalls or cloud DBs." data-tip-doc="exit-nodes">?</button></span></th>
+                    <th>Mesh IP</th>
+                    <th>Tags</th>
+                  </tr>
+                </thead>
+                <tbody id="egress-nodes-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Scoped CIDR Routes</h3>
+                <p class="card-desc">Route specific destination CIDRs through a fixed exit IP.</p>
+              </div>
+              <button type="button" id="open-egress-route-btn" class="btn sm">+ Add Route</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>CIDR</th>
+                    <th>Exit Node</th>
+                    <th>Source Tag</th>
+                    <th>Label</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="egress-routes-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- HTTPS Tunnels Tab -->
+        <section id="tab-tunnels" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>HTTPS Tunnels</h3>
+                <p class="card-desc">Cloudflare-edge HTTPS URLs for local web apps. Private to network members by default.</p>
+              </div>
+              <button type="button" id="open-tunnel-form-btn" class="btn primary sm">+ New Tunnel</button>
+            </div>
+            <div id="tunnel-create-panel" class="inline-panel hidden stack">
+              <div class="row between">
+                <div>
+                  <strong style="font-size:0.94rem;">Create HTTPS tunnel</strong>
+                  <div class="caption">Expose a local HTTP/HTTPS port through Cloudflare Universal SSL. Or run <code>wirebeam share &lt;port&gt;</code>.</div>
+                </div>
+                <button type="button" id="close-tunnel-form-btn" class="btn ghost sm" aria-label="Close">✕</button>
+              </div>
+              <form id="tunnel-create-form" class="form-grid-3">
+                <label>
+                  <span class="label-with-tip">Device <button type="button" class="tip-btn" aria-label="About device" data-tip-title="Device" data-tip="Approved device in this network whose Wirebeam daemon will forward requests to the target port." data-tip-doc="tunnels">?</button></span>
+                  <select id="tunnel-node-select" required></select>
+                </label>
+                <label>
+                  <span class="label-with-tip">Target port <button type="button" class="tip-btn" aria-label="About target port" data-tip-title="Target Port" data-tip="Local or mesh TCP port (1–65535) where your web app or service is listening (e.g. 3000, 8080, 8123)." data-tip-doc="tunnels">?</button></span>
+                  <input id="tunnel-target-port" type="number" min="1" max="65535" placeholder="3000" required />
+                </label>
+                <label>
+                  <span class="label-with-tip">Slug (optional) <button type="button" class="tip-btn" aria-label="About slug" data-tip-title="Tunnel Slug" data-tip="Short name (1–32 chars, lowercase letters/digits/hyphens). Automatically scoped to <slug>-<network> so it never collides with other teams; auto-generated if left blank." data-tip-doc="tunnels">?</button></span>
+                  <input id="tunnel-slug" placeholder="demo" maxlength="32" />
+                </label>
+                <label>
+                  <span class="label-with-tip">Domain <button type="button" class="tip-btn" aria-label="About domain" data-tip-title="Base Domain" data-tip="Hosted wildcard base domain (wirebeam.app or wirebeam.dev, or your self-hosted TUNNEL_BASE_DOMAINS) served over Cloudflare Universal SSL." data-tip-doc="tunnels">?</button></span>
+                  <select id="tunnel-domain-select"></select>
+                </label>
+                <label>
+                  <span class="label-with-tip">Target host <button type="button" class="tip-btn" aria-label="About target host" data-tip-title="Target Host" data-tip="Destination address reached by the device daemon: loopback (127.0.0.1 / localhost) or an IPv4 strictly inside this network's mesh /16 CIDR (SSRF-protected)." data-tip-doc="tunnels">?</button></span>
+                  <input id="tunnel-target-host" value="127.0.0.1" placeholder="127.0.0.1" maxlength="64" />
+                </label>
+                <label>
+                  <span class="label-with-tip">Scheme <button type="button" class="tip-btn" aria-label="About scheme" data-tip-title="Target Scheme" data-tip="Protocol the daemon uses to talk to your local app (http for most local dev servers, https for local TLS origins)." data-tip-doc="tunnels">?</button></span>
+                  <select id="tunnel-target-scheme">
+                    <option value="http">http</option>
+                    <option value="https">https</option>
+                  </select>
+                </label>
+                <label>
+                  <span class="label-with-tip">Access mode <button type="button" class="tip-btn" aria-label="About access mode" data-tip-title="Access Mode" data-tip="Private requires visitors to sign in as members of this Wirebeam network (12h HttpOnly cookie). Public allows anyone with the URL to reach the service." data-tip-doc="tunnels">?</button></span>
+                  <select id="tunnel-access-mode">
+                    <option value="private">Private (Network Members)</option>
+                    <option value="public">Public (Anyone with link)</option>
+                  </select>
+                </label>
+                <label>
+                  <span class="label-with-tip">Label (optional) <button type="button" class="tip-btn" aria-label="About label" data-tip-title="Tunnel Label" data-tip="Friendly display name shown in your dashboard list (e.g. Home Assistant, Staging API). Does not change the URL." data-tip-doc="tunnels">?</button></span>
+                  <input id="tunnel-label" placeholder="Home Assistant" maxlength="64" />
+                </label>
+                <div id="pro-tunnel-custom-slot" style="display:contents"></div>
+                <div class="row" style="align-items:flex-end;">
+                  <button type="submit" class="btn primary">Create Tunnel</button>
+                </div>
+                <div id="tunnel-slug-preview" class="caption muted" style="grid-column: 1 / -1;">Scoped automatically to your network.</div>
+              </form>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th><span class="th-with-tip">HTTPS URL <button type="button" class="tip-btn" aria-label="About HTTPS URL" data-tip-title="HTTPS URL" data-tip="Public Cloudflare-edge URL (plus built-in fallback URL when a custom Cloudflare domain is attached). Click Copy or Check/Repair DNS." data-tip-doc="tunnels">?</button></span></th>
+                    <th>Device</th>
+                    <th>Target</th>
+                    <th><span class="th-with-tip">Access <button type="button" class="tip-btn" aria-label="About access" data-tip-title="Access Mode" data-tip="Private tunnels require Wirebeam network membership; Public tunnels are open to anyone with the link. Toggle anytime." data-tip-doc="tunnels">?</button></span></th>
+                    <th>Status</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="tunnels-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SSO Apps (OIDC) -->
+        <div id="pro-panel-apps-slot" style="display:contents"></div>
+
+        <!-- BeamDNS Tab -->
+        <section id="tab-dns" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head" style="margin-bottom:10px;">
+              <div>
+                <h3>BeamDNS Settings</h3>
+                <p class="card-desc">Local resolution for <code>&lt;name&gt;.&lt;dns_suffix&gt;</code> with zero public DNS exposure.</p>
+              </div>
+              <span id="dns-status-badge" class="badge ok">Enabled</span>
+            </div>
+            <form id="dns-settings-form" class="stack" style="gap:10px;">
+              <div class="dns-inline-row">
+                <div class="check-with-tip" style="flex-shrink:0;">
+                  <label class="check">
+                    <input id="dns-enabled-toggle" type="checkbox" checked />
+                    Enabled
+                  </label>
+                  <button type="button" class="tip-btn" aria-label="About BeamDNS" data-tip-title="BeamDNS" data-tip="Resolves <device>.<dns_suffix> locally inside the daemon with 0 ms latency and zero public DNS exposure." data-tip-doc="magic-dns">?</button>
+                </div>
+                <div class="input-suffix-group">
+                  <input id="dns-slug-input" required placeholder="homelab" autocomplete="off" aria-label="Private DNS subdomain" />
+                  <span id="dns-root-suffix" class="input-suffix-pill">.wirebeam.io</span>
+                </div>
+                <button type="submit" class="btn primary sm">Save</button>
+              </div>
+              <div class="caption">Preview: <code id="dns-preview">example-device.wirebeam.io</code></div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Live Mesh Hostnames</h3>
+                <p class="card-desc">Click any hostname or SSH command to copy it straight to your clipboard.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th><span class="th-with-tip">BeamDNS Hostname <button type="button" class="tip-btn" aria-label="About hostnames" data-tip-title="BeamDNS Hostname" data-tip="Click to copy the full private FQDN. Use it with ssh, ping, curl, or browsers while connected." data-tip-doc="magic-dns">?</button></span></th>
+                    <th>Private IP</th>
+                    <th>Status</th>
+                    <th style="text-align:right;">Quick Connect</th>
+                  </tr>
+                </thead>
+                <tbody id="dns-hosts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Wirebeam AI Tab -->
+        <div id="pro-panel-ai-slot" style="display:contents"></div>
+
+        <!-- Setup Keys Tab -->
+        <section id="tab-keys" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Setup keys</h3>
+                <p class="card-desc">Provision servers, containers, or CI runners without browser login.</p>
+              </div>
+              <button type="button" id="open-key-modal-btn" class="btn primary sm">+ Create Key</button>
+            </div>
+            <div id="key-create-panel" class="inline-panel hidden stack">
+              <div class="row between">
+                <div>
+                  <strong style="font-size:0.94rem;">Create setup key</strong>
+                  <div class="caption">Generate a reusable or single-use key to join headless devices.</div>
+                </div>
+                <button type="button" id="close-key-panel-btn" class="btn ghost sm" aria-label="Close">✕</button>
+              </div>
+              <form id="create-key-form" class="stack">
+                <div class="form-grid-2">
+                  <label>
+                    <span class="label-with-tip">Label <button type="button" class="tip-btn" aria-label="About setup key label" data-tip-title="Setup Key Label" data-tip="Friendly name for this setup key (also used as the default hostname if a headless device joins without --name)." data-tip-doc="setup-keys">?</button></span>
+                    <input id="key-label" required placeholder="home-server" />
+                  </label>
+                  <label>
+                    <span class="label-with-tip">Tags (comma-separated) <button type="button" class="tip-btn" aria-label="About setup key tags" data-tip-title="Setup Key Tags" data-tip="Tags automatically inherited by every device that joins with this key (e.g. server, staging). Used by Access Rules and Wirebeam AI policies." data-tip-doc="setup-keys">?</button></span>
+                    <input id="key-tags" placeholder="server, staging" />
+                  </label>
+                  <label>
+                    <span class="label-with-tip">Expires <button type="button" class="tip-btn" aria-label="About expiration" data-tip-title="Key Expiration" data-tip="How long this key can be used to enroll new devices. Existing devices stay connected after the key expires." data-tip-doc="setup-keys">?</button></span>
+                    <select id="key-expiry">
+                      <option value="86400">24 hours</option>
+                      <option value="604800">7 days</option>
+                      <option value="2592000">30 days</option>
+                      <option value="7776000" selected>90 days</option>
+                      <option value="">Never</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span class="label-with-tip">Max uses <button type="button" class="tip-btn" aria-label="About max uses" data-tip-title="Max Uses" data-tip="Maximum number of devices that can join using this key before it automatically deactivates." data-tip-doc="setup-keys">?</button></span>
+                    <select id="key-max-uses">
+                      <option value="" selected>Unlimited</option>
+                      <option value="1">Single-use</option>
+                      <option value="5">5 uses</option>
+                      <option value="10">10 uses</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="row wrap between gap">
+                  <div class="row wrap gap">
+                    <span class="check-with-tip">
+                      <label class="check"><input id="key-ephemeral" type="checkbox" /> Ephemeral (remove when offline)</label>
+                      <button type="button" class="tip-btn" aria-label="About ephemeral keys" data-tip-title="Ephemeral Devices" data-tip="Devices joined with an ephemeral key are automatically cleaned up when they go offline — ideal for CI runners and short-lived containers." data-tip-doc="setup-keys">?</button>
+                    </span>
+                    <span class="check-with-tip">
+                      <label class="check"><input id="key-approved" type="checkbox" checked /> Pre-approved</label>
+                      <button type="button" class="tip-btn" aria-label="About pre-approved keys" data-tip-title="Pre-Approved Devices" data-tip="Automatically approve devices joining with this key so they can exchange mesh traffic immediately without manual admin approval." data-tip-doc="setup-keys">?</button>
+                    </span>
+                  </div>
+                  <button type="submit" class="btn primary sm">Create key</button>
+                </div>
+              </form>
+              <div id="new-key-box" class="notice ok hidden"></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>Behavior</th>
+                    <th>Uses</th>
+                    <th>Created</th>
+                    <th>Expires</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="keys-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Team Tab -->
+        <section id="tab-team" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="heading-with-tip">
+                  <h3 style="margin:0;">Members &amp; pending invites</h3>
+                  <button type="button" class="tip-btn" aria-label="About member removal" data-tip-title="Instant Revocation" data-tip="Removing a member immediately disconnects all of their devices in this network." data-tip-doc="teams-networks">?</button>
+                </div>
+                <p class="card-desc">Unlimited seats on every plan. Removing a member disconnects their devices.</p>
+              </div>
+              <button type="button" id="open-invite-modal-btn" class="btn primary sm">+ Invite Member</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>User</th><th>Role</th><th>Status</th><th></th></tr>
+                </thead>
+                <tbody id="team-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <div id="pro-panel-billing-slot" style="display:contents"></div>
+
+        <!-- Settings Tab -->
+        <section id="tab-settings" class="tab-panel hidden">
+          <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" class="settings-tab-btn active" data-settings-tab="cloudflare" role="tab" aria-selected="true">
+              Cloudflare Account
+            </button>
+            <button type="button" class="settings-tab-btn active" data-settings-tab="alerts" role="tab" aria-selected="true">
+              Alerts &amp; Notifications
+            </button>
+            <button type="button" class="settings-tab-btn" data-settings-tab="display" role="tab" aria-selected="false">
+              Display &amp; Timezone
+            </button>
+          </div>
+
+          <!-- Sub-tab: Cloudflare Account -->
+          <div id="settings-panel-cloudflare" class="card settings-panel-card" role="tabpanel">
+            <div class="card-head">
+              <div>
+                <h3>Cloudflare Account</h3>
+                <p class="card-desc">Connect one Cloudflare account per network for zero-fee Wirebeam AI and 1-click custom tunnel domains.</p>
+              </div>
+              <span id="settings-cf-status-badge" class="badge">Not configured</span>
+            </div>
+            <div id="settings-cf-pro-lock" class="inline-panel hidden" style="margin-bottom:12px;">
+              <div class="row between wrap gap">
+                <span class="caption">Connecting your own Cloudflare account requires <strong>Wirebeam Pro ($20/mo)</strong>.</span>
+                <button type="button" id="settings-cf-upgrade-btn" class="btn primary sm">Upgrade to Pro</button>
+              </div>
+            </div>
+            <form id="settings-cf-form" class="stack" style="gap:14px;">
+              <label>
+                <span class="label-with-tip">Cloudflare Account ID <button type="button" class="tip-btn" aria-label="About Cloudflare Account ID" data-tip-title="Cloudflare Account ID" data-tip="Your 32-character hex Account ID from the Cloudflare dashboard URL or Workers & Pages overview sidebar." data-tip-doc="mesh-ai">?</button></span>
+                <input id="settings-cf-account-id" type="text" placeholder="32-character hex Account ID" autocomplete="off" spellcheck="false" />
+              </label>
+              <label>
+                <span class="row between"><span class="label-with-tip">Cloudflare API Token <button type="button" class="tip-btn" aria-label="About Cloudflare API Token" data-tip-title="Cloudflare API Token" data-tip="Scoped API token encrypted at rest (AES-256-GCM). Needs Workers AI / AI Gateway for zero-fee AI, plus Zone:Read & DNS:Edit for 1-click custom tunnel domains." data-tip-doc="mesh-ai">?</button></span><span id="settings-cf-token-hint" class="caption muted"></span></span>
+                <input id="settings-cf-api-token" type="password" placeholder="Workers AI / AI Gateway (add Zone:Read & DNS:Edit for custom tunnel domains)" autocomplete="new-password" />
+              </label>
+              <label>
+                <span class="label-with-tip">AI Gateway ID <span class="caption muted">(optional)</span> <button type="button" class="tip-btn" aria-label="About AI Gateway ID" data-tip-title="AI Gateway ID" data-tip="Custom Cloudflare AI Gateway slug in your account. Leave blank to use default for frontier models (Workers AI @cf/* runs directly)." data-tip-doc="mesh-ai">?</button></span>
+                <input id="settings-cf-gateway-id" type="text" placeholder="default" autocomplete="off" spellcheck="false" />
+              </label>
+              <span class="check-with-tip">
+                <label class="check">
+                  <input id="settings-cf-activate" type="checkbox" checked />
+                  <span>Use for Wirebeam AI ($0 Wirebeam fees)</span>
+                </label>
+                <button type="button" class="tip-btn" aria-label="About using Cloudflare for AI" data-tip-title="BYO Cloudflare AI" data-tip="Route Wirebeam AI requests directly through your connected Cloudflare account with $0 Wirebeam processing fees." data-tip-doc="mesh-ai">?</button>
+              </span>
+              <div id="settings-cf-test-result" class="caption hidden"></div>
+              <div class="row wrap gap">
+                <button type="button" id="settings-cf-test-btn" class="btn sm">Test Connection</button>
+                <button type="submit" id="settings-cf-save-btn" class="btn primary sm">Save Cloudflare</button>
+                <button type="button" id="settings-cf-clear-btn" class="btn danger sm hidden">Disconnect</button>
+              </div>
+              <p class="caption muted" style="margin:2px 0 0;">Tokens are encrypted at rest with AES-256-GCM + AAD (<code>BYOC_ENCRYPTION_KEY</code>) and never returned after saving.</p>
+            </form>
+          </div>
+
+          <!-- Sub-tab: Alerts & Notifications -->
+          <div id="settings-panel-alerts" class="card settings-panel-card" role="tabpanel">
+            <div class="card-head">
+              <div>
+                <h3>Alerts &amp; Notifications</h3>
+                <p class="card-desc">Send free email alerts (Cloudflare Email Sending) or Slack/Discord/JSON webhooks when key events occur.</p>
+              </div>
+              <span id="settings-alerts-status-badge" class="badge">Off</span>
+            </div>
+            <form id="settings-alerts-form" class="stack" style="gap:16px;">
+              <span class="check-with-tip">
+                <label class="check">
+                  <input id="settings-alerts-enabled" type="checkbox" />
+                  <span><strong>Enable network alerts</strong></span>
+                </label>
+                <button type="button" class="tip-btn" aria-label="About network alerts" data-tip-title="Network Alerts" data-tip="Master switch for dispatching notifications when selected security, membership, or tunnel events occur.">?</button>
+              </span>
+
+              <div class="settings-section">
+                <span class="check-with-tip">
+                  <label class="check">
+                    <input id="settings-alerts-email-enabled" type="checkbox" />
+                    <span><strong>Email alerts</strong> <span class="caption muted">(free on all plans)</span></span>
+                  </label>
+                  <button type="button" class="tip-btn" aria-label="About email alerts" data-tip-title="Email Alerts" data-tip="Send alert emails via Wirebeam's built-in Cloudflare Email Sending (free on all plans; up to 5 comma-separated recipients).">?</button>
+                </span>
+                <input id="settings-alerts-email-recipients" type="text" placeholder="ops@example.com, admin@example.com (max 5)" autocomplete="off" />
+              </div>
+
+              <div class="settings-section">
+                <span class="check-with-tip">
+                  <label class="check">
+                    <input id="settings-alerts-webhook-enabled" type="checkbox" />
+                    <span><strong>Webhook alerts</strong> <span class="caption muted">(Slack, Discord, or generic JSON)</span></span>
+                  </label>
+                  <button type="button" class="tip-btn" aria-label="About webhook alerts" data-tip-title="Webhook Alerts" data-tip="POST JSON alert payloads to Slack Incoming Webhooks, Discord Webhooks, or any HTTPS endpoint (private/localhost targets blocked).">?</button>
+                </span>
+                <div class="row wrap gap">
+                  <select id="settings-alerts-webhook-format" style="max-width:170px;">
+                    <option value="generic">Generic JSON</option>
+                    <option value="slack">Slack</option>
+                    <option value="discord">Discord</option>
+                  </select>
+                  <input id="settings-alerts-webhook-url" type="url" placeholder="https://hooks.slack.com/services/..." style="flex:1;min-width:220px;" autocomplete="off" />
+                </div>
+              </div>
+
+              <div class="settings-section">
+                <span class="label-with-tip caption"><strong>Trigger events</strong> <button type="button" class="tip-btn" aria-label="About trigger events" data-tip-title="Trigger Events" data-tip="Choose which network lifecycle and security events trigger email and webhook alerts.">?</button></span>
+                <div id="settings-alerts-events" class="settings-events-grid">
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="device.pending" />
+                    <span class="settings-event-copy"><strong>Device awaiting approval</strong><code class="caption muted">device.pending</code></span>
+                  </label>
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="device.registered" />
+                    <span class="settings-event-copy"><strong>New device registered</strong><code class="caption muted">device.registered</code></span>
+                  </label>
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="member.joined" />
+                    <span class="settings-event-copy"><strong>Team member joined</strong><code class="caption muted">member.joined</code></span>
+                  </label>
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="key.created" />
+                    <span class="settings-event-copy"><strong>Setup key created</strong><code class="caption muted">key.created</code></span>
+                  </label>
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="tunnel.created" />
+                    <span class="settings-event-copy"><strong>HTTPS tunnel created</strong><code class="caption muted">tunnel.created</code></span>
+                  </label>
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="tunnel.public_enabled" />
+                    <span class="settings-event-copy"><strong>Public tunnel enabled</strong><code class="caption muted">tunnel.public_enabled</code></span>
+                  </label>
+                  <label class="check settings-event-item">
+                    <input type="checkbox" value="tunnel.dns_drift" />
+                    <span class="settings-event-copy"><strong>Tunnel DNS drift</strong><code class="caption muted">tunnel.dns_drift</code></span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="settings-alerts-test-result" class="caption hidden"></div>
+              <div class="row wrap gap">
+                <button type="submit" id="settings-alerts-save-btn" class="btn primary sm">Save Alerts</button>
+                <button type="button" id="settings-alerts-test-btn" class="btn sm">Send Test Alert</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Sub-tab: Display & Timezone -->
+          <div id="settings-panel-display" class="card settings-panel-card hidden" role="tabpanel">
+            <div class="card-head">
+              <div>
+                <h3>Display &amp; Timezone</h3>
+                <p class="card-desc">All timestamps are stored canonically in UTC on the server and converted in the dashboard to your chosen timezone.</p>
+              </div>
+              <span id="settings-tz-status-badge" class="badge ok">Local</span>
+            </div>
+            <form id="settings-tz-form" class="stack" style="gap:14px;">
+              <label>
+                <span class="label-with-tip">Timezone <button type="button" class="tip-btn" aria-label="About timezone" data-tip-title="Display Timezone" data-tip="All timestamps are stored canonically in UTC on the server and exported as UTC ISO-8601. Choose Local to convert every timestamp in the GUI to your browser's timezone, or pick any IANA timezone.">?</button></span>
+                <select id="settings-tz-select"></select>
+              </label>
+              <div id="settings-tz-preview" class="stack" style="gap:6px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-subtle,rgba(15,23,42,0.02));">
+                <div class="row between caption">
+                  <span class="muted">Displayed in GUI</span>
+                  <code id="settings-tz-preview-local">—</code>
+                </div>
+                <div class="row between caption">
+                  <span class="muted">Stored canonically (UTC)</span>
+                  <code id="settings-tz-preview-utc">—</code>
+                </div>
+              </div>
+              <div class="row wrap gap">
+                <button type="submit" id="settings-tz-save-btn" class="btn primary sm">Save Timezone</button>
+                <button type="button" id="settings-rerun-wizard-btn" class="btn sm">Re-run Setup Wizard</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- Docs & Guides Tab -->
+        <section id="tab-docs" class="tab-panel hidden">
+          <div class="card ava-support-banner hidden" data-hosted-ava>
+            <div class="row between wrap gap" style="align-items:center;">
+              <div class="stack" style="gap:2px;">
+                <strong>Need a hand with Wirebeam?</strong>
+                <span class="caption muted">Ask Ava for instant setup &amp; troubleshooting help, or hand off directly to Shawn.</span>
+              </div>
+              <a href="https://agents.workrr.ai/request?site=wirebeam&amp;intent=support" class="btn primary sm ava-trigger" data-workrr="support"><workrr-orb size="16"></workrr-orb><span>Ask Ava</span></a>
+            </div>
+          </div>
+          <div id="docs-hub-root"></div>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="switch-network-modal" class="modal">
+      <div class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Switch network</h3>
+          <button type="button" id="close-switch-net-modal" class="btn ghost sm" aria-label="Close">✕</button>
+        </div>
+        <p class="muted" style="margin:0;">Select an isolated mesh network to manage.</p>
+        <input id="switch-network-search" type="search" placeholder="Filter networks..." class="hidden" autocomplete="off" />
+        <div id="switch-network-list" class="net-switch-list" role="listbox" aria-label="Networks"></div>
+        <div class="row between" style="margin-top:6px;">
+          <button type="button" id="switch-modal-new-btn" class="btn sm">+ New network</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="network-modal" class="modal">
+      <form id="new-network-form" class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Create a network</h3>
+          <button type="button" id="cancel-net-modal" class="btn ghost sm">✕</button>
+        </div>
+        <label>
+          <span class="label-with-tip">Network name <button type="button" class="tip-btn" aria-label="About network name" data-tip-title="Network Name" data-tip="Short label for this isolated mesh (e.g. homelab, prod, staging)." data-tip-doc="teams-networks">?</button></span>
+          <input id="net-name" required placeholder="homelab" />
+        </label>
+        <label>
+          <span class="label-with-tip">Private DNS suffix (optional) <button type="button" class="tip-btn" aria-label="About DNS suffix" data-tip-title="Private DNS Suffix" data-tip="Devices resolve locally as <device>.<suffix>. Defaults to <name>.wirebeam.io; also allows .internal, .lan, .mesh, and .home.arpa." data-tip-doc="magic-dns">?</button></span>
+          <input id="net-dns" placeholder="homelab.wirebeam.io" />
+        </label>
+        <label>
+          <span class="label-with-tip">Subnet (CIDR, optional) <button type="button" class="tip-btn" aria-label="About subnet CIDR" data-tip-title="Mesh Subnet" data-tip="Leave blank to automatically assign a unique non-overlapping subnet so clients can connect to multiple networks simultaneously." data-tip-doc="teams-networks">?</button></span>
+          <input id="net-cidr" placeholder="Auto (non-overlapping)" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="row gap end" style="margin-top:6px;">
+          <button type="submit" class="btn primary">Create network</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="rename-network-modal" class="modal">
+      <form id="rename-network-form" class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Rename network</h3>
+          <button type="button" id="cancel-rename-net-modal" class="btn ghost sm" aria-label="Close">✕</button>
+        </div>
+        <input type="hidden" id="rename-net-id" />
+        <label>
+          <span class="label-with-tip">Network name</span>
+          <input id="rename-net-name" type="text" required maxlength="64" placeholder="homelab" autocomplete="off" />
+        </label>
+        <label class="check" style="align-items:flex-start;">
+          <input id="rename-net-update-dns" type="checkbox" style="margin-top:3px;" />
+          <span>
+            Also update Private DNS suffix to <code id="rename-net-dns-preview">*.mesh.wirebeam.io</code>
+            <span class="caption muted" style="display:block;margin-top:2px;">Live-pushed to all connected devices. Uncheck to keep existing hostnames intact.</span>
+          </span>
+        </label>
+        <div class="row gap end" style="margin-top:6px;">
+          <button type="submit" id="rename-net-submit-btn" class="btn primary">Save name</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="move-node-modal" class="modal">
+      <form id="move-node-form" class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Move device to network</h3>
+          <button type="button" id="cancel-move-node-modal" class="btn ghost sm" aria-label="Close">✕</button>
+        </div>
+        <input type="hidden" id="move-node-id" />
+        <p class="muted" style="margin:0;">Move <strong id="move-node-label">device</strong> to another network you manage. Connected devices switch live automatically.</p>
+        <label>
+          <span>Destination network</span>
+          <select id="move-node-target" required></select>
+        </label>
+        <div class="row gap end" style="margin-top:6px;">
+          <button type="submit" id="move-node-submit-btn" class="btn primary">Move device</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="rule-modal" class="modal modal-md">
+      <div class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Add access rule</h3>
+          <button type="button" class="btn ghost sm" data-close-modal="rule-modal" aria-label="Close">✕</button>
+        </div>
+        <p class="muted" style="margin:0;">Match device tags (use <code>*</code> for all). Lowest priority number runs first.</p>
+        <form id="visual-rule-form" class="stack">
+          <div class="form-grid-2">
+            <label>
+              <span class="label-with-tip">From tag <button type="button" class="tip-btn" aria-label="About from tag" data-tip-title="From Tag" data-tip="Source device tag initiating traffic (* matches every device in the network)." data-tip-doc="access-rules">?</button></span>
+              <input id="vr-src" value="*" placeholder="*, dev, ci" />
+            </label>
+            <label>
+              <span class="label-with-tip">To tag <button type="button" class="tip-btn" aria-label="About to tag" data-tip-title="To Tag" data-tip="Destination device tag receiving traffic (* matches every device)." data-tip-doc="access-rules">?</button></span>
+              <input id="vr-dst" value="*" placeholder="*, staging, db" />
+            </label>
+            <label>
+              <span class="label-with-tip">Protocol <button type="button" class="tip-btn" aria-label="About protocol" data-tip-title="Protocol" data-tip="IP protocol matched by this rule (Any, TCP, UDP, or ICMP)." data-tip-doc="access-rules">?</button></span>
+              <select id="vr-proto">
+                <option value="any">Any</option>
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+                <option value="icmp">ICMP</option>
+              </select>
+            </label>
+            <label>
+              <span class="label-with-tip">Port or range <button type="button" class="tip-btn" aria-label="About port or range" data-tip-title="Port or Range" data-tip="Destination port or range (* for all, single port like 22 or 5432, or range like 8000-8080)." data-tip-doc="access-rules">?</button></span>
+              <input id="vr-port" value="*" placeholder="*, 22, 5432, 8000-8080" />
+            </label>
+            <label>
+              <span class="label-with-tip">Action <button type="button" class="tip-btn" aria-label="About action" data-tip-title="Action" data-tip="Allow permits matching packets; Deny drops them. Evaluated first-match-wins before the network default policy." data-tip-doc="access-rules">?</button></span>
+              <select id="vr-action">
+                <option value="allow">Allow</option>
+                <option value="deny">Deny</option>
+              </select>
+            </label>
+            <label>
+              <span class="label-with-tip">Priority <button type="button" class="tip-btn" aria-label="About priority" data-tip-title="Rule Priority" data-tip="Evaluation order from lowest number (1) to highest (10000). Lower numbers run first." data-tip-doc="access-rules">?</button></span>
+              <input id="vr-priority" type="number" min="1" max="10000" value="100" />
+            </label>
+          </div>
+          <label>
+            <span class="label-with-tip">Description (optional) <button type="button" class="tip-btn" aria-label="About description" data-tip-title="Rule Description" data-tip="Human-readable note explaining why this rule exists (shown in the rules table and audit log)." data-tip-doc="access-rules">?</button></span>
+            <input id="vr-desc" placeholder="Allow dev laptops to SSH into staging" />
+          </label>
+          <div class="row gap end" style="margin-top:4px;">
+            <button type="button" class="btn sm" data-close-modal="rule-modal">Cancel</button>
+            <button type="submit" class="btn primary sm">Add rule</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="egress-route-modal" class="modal modal-md">
+      <div class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Add scoped CIDR route</h3>
+          <button type="button" class="btn ghost sm" data-close-modal="egress-route-modal" aria-label="Close">✕</button>
+        </div>
+        <p class="muted" style="margin:0;">Send matching destination traffic through a fixed exit IP.</p>
+        <form id="egress-route-form" class="stack">
+          <div class="form-grid-2">
+            <label>
+              <span class="label-with-tip">Destination CIDR <button type="button" class="tip-btn" aria-label="About destination CIDR" data-tip-title="Destination CIDR" data-tip="Public IPv4 CIDR block (e.g. 203.0.113.0/24, mask /8–/32) whose traffic should exit through the selected static IP. Private/mesh CIDRs are blocked." data-tip-doc="exit-nodes">?</button></span>
+              <input id="egress-route-cidr" placeholder="203.0.113.0/24" required maxlength="32" />
+            </label>
+            <label>
+              <span class="label-with-tip">Exit node <button type="button" class="tip-btn" aria-label="About exit node" data-tip-title="Exit Node" data-tip="Approved exit node with a fixed public IP that will NAT and forward traffic matching this CIDR." data-tip-doc="exit-nodes">?</button></span>
+              <select id="egress-route-exit" required></select>
+            </label>
+            <label>
+              <span class="label-with-tip">Source tag <button type="button" class="tip-btn" aria-label="About source tag" data-tip-title="Source Tag" data-tip="Only devices carrying this tag use the route (use * for all devices in the network)." data-tip-doc="access-rules">?</button></span>
+              <input id="egress-route-src-tag" value="*" placeholder="*" maxlength="32" />
+            </label>
+            <label>
+              <span class="label-with-tip">Label <button type="button" class="tip-btn" aria-label="About route label" data-tip-title="Route Label" data-tip="Short description of the destination (e.g. prod-rds, stripe-allowlist)." data-tip-doc="exit-nodes">?</button></span>
+              <input id="egress-route-label" placeholder="prod-rds" maxlength="64" />
+            </label>
+          </div>
+          <div class="row gap end">
+            <button type="button" class="btn sm" data-close-modal="egress-route-modal">Cancel</button>
+            <button type="submit" class="btn primary sm">Add Route</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="invite-modal" class="modal">
+      <div class="stack">
+        <div class="row between">
+          <h3 style="margin:0;">Invite teammate</h3>
+          <button type="button" class="btn ghost sm" data-close-modal="invite-modal" aria-label="Close">✕</button>
+        </div>
+        <form id="invite-form" class="stack">
+          <label>
+            <span class="label-with-tip">Invite method <button type="button" class="tip-btn" aria-label="About invite method" data-tip-title="Invite Method" data-tip="Invite by email address (sends an invite email when configured) or by username to create a single-use 7-day link for users without email." data-tip-doc="teams-networks">?</button></span>
+            <select id="invite-mode">
+              <option value="email">Email address</option>
+              <option value="username">Username (no email)</option>
+            </select>
+          </label>
+          <label id="invite-email-wrap">
+            <span class="label-with-tip">Email address <button type="button" class="tip-btn" aria-label="About invite email" data-tip-title="Invite Email" data-tip="Teammate's email address. Generates a single-use 7-day invite link they can accept to join this network." data-tip-doc="teams-networks">?</button></span>
+            <input id="invite-email" type="email" required placeholder="teammate@company.com" />
+          </label>
+          <div id="invite-username-wrap" class="stack hidden">
+            <label>
+              <span class="label-with-tip">Username <button type="button" class="tip-btn" aria-label="About invite username" data-tip-title="Invite Username" data-tip="2–32 lowercase characters (letters, numbers, ., _, -). No email is required; share the generated invite link directly." data-tip-doc="teams-networks">?</button></span>
+              <input id="invite-username" type="text" placeholder="alice" autocomplete="off" />
+            </label>
+            <label>
+              <span>Display name (optional)</span>
+              <input id="invite-display-name" type="text" maxlength="80" placeholder="Alice Smith" />
+            </label>
+          </div>
+          <label>
+            <span class="label-with-tip">Role <button type="button" class="tip-btn" aria-label="About member role" data-tip-title="Network Role" data-tip="Members can connect devices and use private tunnels; Admins can also approve devices, manage rules, tunnels, keys, and settings." data-tip-doc="teams-networks">?</button></span>
+            <select id="invite-role">
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <div class="row gap end">
+            <button type="button" class="btn sm" data-close-modal="invite-modal">Close</button>
+            <button type="submit" id="invite-submit-btn" class="btn primary sm">Send invite</button>
+          </div>
+        </form>
+        <div id="invite-result" class="notice hidden"></div>
+      </div>
+    </dialog>
+
+    <dialog id="onboarding-wizard-modal" class="modal wizard-modal">
+      <div class="stack" style="gap:18px;">
+        <div class="row between wrap gap">
+          <div class="row gap" style="align-items:center;">
+            <strong style="font-size:1.05rem;">Welcome to Wirebeam</strong>
+            <span class="badge accent">Setup Wizard</span>
+          </div>
+          <button type="button" id="wiz-close-btn" class="btn ghost sm" aria-label="Close">✕</button>
+        </div>
+
+        <nav id="wiz-stepper" class="wizard-stepper" aria-label="Onboarding steps"></nav>
+
+        <!-- Step 1: Workspace, Timezone & Goals -->
+        <div id="wiz-step-1" class="stack" style="gap:16px;">
+          <div class="stack" style="gap:4px;">
+            <span class="caption" style="color:var(--primary,#2563eb);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Step 1 &middot; Workspace &amp; Timezone</span>
+            <h3 style="margin:0;">Set up your workspace</h3>
+            <p class="muted" style="margin:0;font-size:0.86rem;">All timestamps are stored canonically in UTC on the server and converted in the dashboard to your chosen timezone.</p>
+          </div>
+          <div class="form-grid-2">
+            <label>
+              <span class="label-with-tip">Network name <button type="button" class="tip-btn" aria-label="About network name" data-tip-title="Network Name" data-tip="Short label for your isolated mesh. BeamDNS and HTTPS tunnel URLs are scoped automatically to this name." data-tip-doc="teams-networks">?</button></span>
+              <input id="wiz-net-name" type="text" placeholder="acme-team" maxlength="24" autocomplete="off" />
+              <span class="caption muted">BeamDNS: <code id="wiz-preview-dns">*.personal.wirebeam.io</code></span>
+              <span class="caption muted">Tunnels: <code id="wiz-preview-tunnel">https://app-personal.wirebeam.app</code></span>
+            </label>
+            <label>
+              <span class="label-with-tip">Display timezone <button type="button" class="tip-btn" aria-label="About timezone" data-tip-title="Display Timezone" data-tip="Choose Local to convert every timestamp in the GUI to your browser's timezone, or pick UTC / any IANA zone.">?</button></span>
+              <select id="wiz-tz-select"></select>
+              <span class="caption muted">GUI: <code id="wiz-preview-local">—</code></span>
+              <span class="caption muted">UTC: <code id="wiz-preview-utc">—</code></span>
+            </label>
+          </div>
+          <div class="stack" style="gap:8px;">
+            <div class="row between wrap gap">
+              <span class="caption"><strong>What are you setting up Wirebeam for?</strong></span>
+              <span class="caption muted">Personalizes your Pro recommendations</span>
+            </div>
+            <div id="wiz-goals-grid" class="wizard-goals-grid"></div>
+          </div>
+        </div>
+
+        <!-- Step 2: Connect First Device -->
+        <div id="wiz-step-2" class="stack hidden" style="gap:16px;">
+          <div class="stack" style="gap:4px;">
+            <span class="caption" style="color:var(--primary,#2563eb);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Step 2 &middot; First Device</span>
+            <h3 style="margin:0;">Connect your first device</h3>
+            <p class="muted" style="margin:0;font-size:0.86rem;">Run this one-line command to install the daemon and join your isolated mesh with zero router setup.</p>
+          </div>
+          <div id="wiz-os-tabs" class="wizard-os-tabs"></div>
+          <div class="stack" style="gap:8px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-subtle,rgba(15,23,42,0.02));">
+            <div class="row between gap">
+              <span id="wiz-os-label" class="caption muted">macOS</span>
+              <button type="button" id="wiz-copy-cmd-btn" class="btn sm">Copy command</button>
+            </div>
+            <div id="wiz-os-cmd" class="code-box" style="padding:10px 12px;word-break:break-all;white-space:pre-wrap;">Generating setup key...</div>
+          </div>
+          <div class="wizard-status-row">
+            <div class="row gap" style="align-items:center;">
+              <span id="wiz-device-dot" class="wizard-dot"></span>
+              <div class="stack" style="gap:2px;">
+                <strong id="wiz-device-title" style="font-size:0.86rem;">Waiting for first device to connect...</strong>
+                <span id="wiz-device-sub" class="caption muted">We check automatically every few seconds. You can also skip and connect later.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3: First Tunnel & Free Alerts -->
+        <div id="wiz-step-3" class="stack hidden" style="gap:16px;">
+          <div class="stack" style="gap:4px;">
+            <span class="caption" style="color:var(--primary,#2563eb);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Step 3 &middot; Tunnels &amp; Alerts</span>
+            <h3 style="margin:0;">Share localhost &amp; enable free alerts</h3>
+            <p class="muted" style="margin:0;font-size:0.86rem;">Tunnels are private to your team by default and scoped to your network with zero slug collisions.</p>
+          </div>
+          <div class="grid-2">
+            <div class="stack" style="gap:8px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-subtle,rgba(15,23,42,0.02));">
+              <div class="row between">
+                <strong style="font-size:0.88rem;">Instant HTTPS Tunnel</strong>
+                <span class="badge ok">Free</span>
+              </div>
+              <div id="wiz-tunnel-cmd" class="code-box" style="padding:10px 12px;white-space:pre-wrap;font-size:0.78rem;"></div>
+              <span class="caption muted">Pro unlocks 1-click Cloudflare custom domains (<code>demo.yourdomain.com</code>) + Repair DNS.</span>
+            </div>
+            <div class="stack" style="gap:10px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-subtle,rgba(15,23,42,0.02));">
+              <div class="row between">
+                <strong style="font-size:0.88rem;">Security &amp; Drift Alerts</strong>
+                <span class="badge ok">Free</span>
+              </div>
+              <label class="check" style="align-items:flex-start;">
+                <input id="wiz-optin-alerts" type="checkbox" checked style="margin-top:2px;" />
+                <span class="caption"><strong>Enable email alerts</strong> for <code id="wiz-alert-email">your account</code> on <code>device.pending</code>, <code>tunnel.public_enabled</code>, and <code>tunnel.dns_drift</code>.</span>
+              </label>
+              <span class="caption muted">Add Slack, Discord, or JSON webhooks anytime in Settings → Alerts.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4: Personalized Pro Funnel -->
+        <div id="wiz-step-4" class="stack hidden" style="gap:16px;">
+          <div class="stack" style="gap:4px;">
+            <span class="caption" style="color:var(--primary,#2563eb);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Step 4 &middot; Upgrade (Optional)</span>
+            <h3 style="margin:0;">Choose how to run <span id="wiz-funnel-net-name">your network</span></h3>
+            <p class="muted" style="margin:0;font-size:0.86rem;">Unlimited users, devices, and direct P2P are always free. Upgrade anytime for Pro automation and higher relay limits.</p>
+          </div>
+          <div class="wizard-plan-grid">
+            <div class="wizard-plan-card">
+              <div class="stack" style="gap:10px;">
+                <div class="row between">
+                  <strong>Hosted Free</strong>
+                  <strong style="font-size:1.1rem;">$0<span class="caption muted">/mo</span></strong>
+                </div>
+                <ul class="wizard-pro-list">
+                  <li><span>&#10003;</span><span>Unlimited users, devices &amp; direct P2P</span></li>
+                  <li><span>&#10003;</span><span>5 GB/mo hosted relay &amp; tunnel cap</span></li>
+                  <li><span>&#10003;</span><span>Network-scoped <code>*.wirebeam.app/.dev</code> tunnels</span></li>
+                  <li><span>&#10003;</span><span>Free email &amp; webhook alerts</span></li>
+                </ul>
+              </div>
+              <button type="button" id="wiz-continue-free-btn" class="btn sm full">Continue on Free Forever</button>
+            </div>
+            <div class="wizard-plan-card pro">
+              <div class="stack" style="gap:10px;">
+                <div class="row between wrap gap">
+                  <div class="row gap" style="align-items:center;">
+                    <strong>Hosted Pro</strong>
+                    <span class="badge accent">Recommended</span>
+                  </div>
+                  <strong style="font-size:1.1rem;">$20<span class="caption muted">/mo</span></strong>
+                </div>
+                <div id="wiz-pro-banner" class="wizard-pro-banner"></div>
+                <ul id="wiz-pro-benefits" class="wizard-pro-list"></ul>
+              </div>
+              <button type="button" id="wiz-start-pro-btn" class="btn accent sm full">Start Pro ($20/mo) &rarr;</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="wizard-footer">
+          <button type="button" id="wiz-prev-btn" class="btn sm">&larr; Back</button>
+          <div class="row gap" style="align-items:center;">
+            <button type="button" id="wiz-skip-btn" class="btn ghost sm">Skip for now</button>
+            <button type="button" id="wiz-next-btn" class="btn primary sm">Continue &rarr;</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <div id="wb-tooltip" class="wb-tooltip hidden" role="tooltip"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,48 @@
+name: Wirebeam
+options:
+  bundleIdPrefix: io.wirebeam
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.2.13"
+    CURRENT_PROJECT_VERSION: "1"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64"
+targets:
+  Wirebeam:
+    type: application
+    platform: iOS
+    sources:
+      - WirebeamApp
+    info:
+      path: WirebeamApp/Info.plist
+    entitlements:
+      path: WirebeamApp/Wirebeam.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.wirebeam.app
+        INFOPLIST_FILE: WirebeamApp/Info.plist
+    dependencies:
+      - target: PacketTunnelExtension
+        embed: true
+      - framework: ../../packaging/apple/build/WirebeamFFI.xcframework
+        embed: false
+  PacketTunnelExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - PacketTunnelExtension
+    info:
+      path: PacketTunnelExtension/Info.plist
+    entitlements:
+      path: PacketTunnelExtension/PacketTunnelExtension.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.wirebeam.app.tunnel
+        INFOPLIST_FILE: PacketTunnelExtension/Info.plist
+        SKIP_INSTALL: true
+    dependencies:
+      - framework: ../../packaging/apple/build/WirebeamFFI.xcframework
+        embed: false

@@ -1,0 +1,234 @@
+name: Cross-Platform E2E
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CONTROL_URL: https://dev.wirebeam.io
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build CLI and daemon
+        working-directory: client
+        run: cargo build --bin wirebeam --bin wirebeam-daemon
+
+      - name: Download Wintun DLL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force wintun_tmp | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun_tmp/wintun.zip"
+          Expand-Archive -Path "wintun_tmp/wintun.zip" -DestinationPath "wintun_tmp" -Force
+          Copy-Item "wintun_tmp/wintun/bin/amd64/wintun.dll" "client/target/debug/wintun.dll" -Force
+
+      - name: Verify live release manifest has all 5 targets
+        shell: bash
+        run: |
+          JSON="$(curl -fsSL https://wirebeam.io/releases/latest.json)"
+          echo "$JSON"
+          for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            echo "$JSON" | grep -q "\"$t\"" || { echo "Missing target $t in latest.json"; exit 1; }
+          done
+
+      - name: Run privileged E2E lifecycle test (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OS_TAG="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          RUN_ID="${GITHUB_RUN_ID:-local}-${OS_TAG}-$$"
+          CFG_DIR="$PWD/e2e-cfg"
+          mkdir -p "$CFG_DIR"
+          CLI="$PWD/client/target/debug/wirebeam"
+          DAEMON="$PWD/client/target/debug/wirebeam-daemon"
+          LOG="$PWD/e2e-daemon.log"
+
+          # 1. Create isolated dev account, network, and pre-approved setup key
+          TOKEN="$(curl -fsSL -X POST "$CONTROL_URL/v1/auth/dev-login" \
+            -H "Content-Type: application/json" \
+            -d "{\"email\":\"e2e-${RUN_ID}@wirebeam.dev\"}" | jq -r '.token')"
+          test -n "$TOKEN" && test "$TOKEN" != "null"
+
+          NET_ID="$(curl -fsSL -X POST "$CONTROL_URL/v1/networks" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"e2e-${OS_TAG}\"}" | jq -r '.network.id')"
+          test -n "$NET_ID" && test "$NET_ID" != "null"
+
+          JOIN_KEY="$(curl -fsSL -X POST "$CONTROL_URL/v1/networks/${NET_ID}/auth-keys" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"label":"e2e","ephemeral":false,"pre_approved":true}' | jq -r '.join_token')"
+          test -n "$JOIN_KEY" && test "$JOIN_KEY" != "null"
+
+          # 2. Start daemon with real TUN privileges
+          export WIREBEAM_CONFIG_DIR="$CFG_DIR"
+          export WIREBEAM_SOCKET="/tmp/wb-e2e-${RUN_ID}.sock"
+          sudo WIREBEAM_CONFIG_DIR="$CFG_DIR" WIREBEAM_SOCKET="$WIREBEAM_SOCKET" "$DAEMON" >"$LOG" 2>&1 &
+          DAEMON_PID=$!
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "=== daemon.log (exit $rc) ==="
+              cat "$LOG" 2>/dev/null || true
+            fi
+            sudo kill "$DAEMON_PID" 2>/dev/null || true
+            sudo rm -f "$WIREBEAM_SOCKET"
+            rm -rf "$CFG_DIR"
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 40); do
+            [ -S "$WIREBEAM_SOCKET" ] && break
+            sleep 0.25
+          done
+          test -S "$WIREBEAM_SOCKET"
+
+          # 3. Join & bring tunnel up
+          sudo WIREBEAM_CONFIG_DIR="$CFG_DIR" WIREBEAM_SOCKET="$WIREBEAM_SOCKET" "$CLI" --socket "$WIREBEAM_SOCKET" up --name "e2e-${OS_TAG}" --key "$JOIN_KEY"
+          sleep 3
+
+          STATUS="$("$CLI" --socket "$WIREBEAM_SOCKET" status)"
+          echo "Status (up): $STATUS"
+          echo "$STATUS" | grep -q '"message":"running"'
+          MESH_IP="$(echo "$STATUS" | head -n1 | jq -r '.state.self_ipv4 // ""' | cut -d/ -f1)"
+          echo "Allocated mesh IP: $MESH_IP"
+          echo "$MESH_IP" | grep -Eq '^(10\.13\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)'
+
+          # 4. Verify real OS virtual adapter came up on the allocated mesh IP
+          if [ "$OS_TAG" = "linux" ]; then
+            ip addr show wirebeam0 | grep -q "$MESH_IP"
+          else
+            ifconfig | grep -q "inet $MESH_IP"
+          fi
+
+          # 5. Verify control plane sees device Online
+          ONLINE_UP="$(curl -fsSL -H "Authorization: Bearer $TOKEN" "$CONTROL_URL/v1/networks/${NET_ID}/nodes" | jq -r '.nodes[0].online')"
+          echo "Control plane online (up): $ONLINE_UP"
+          test "$ONLINE_UP" = "true"
+
+          # 6. Bring tunnel down & verify instant Offline transition
+          DOWN_RESP="$("$CLI" --socket "$WIREBEAM_SOCKET" down)"
+          echo "Down response: $DOWN_RESP"
+          STATUS_DOWN="$("$CLI" --socket "$WIREBEAM_SOCKET" status)"
+          echo "Status (down): $STATUS_DOWN"
+          echo "$STATUS_DOWN" | grep -q '"message":"stopped"'
+
+          ONLINE_DOWN="true"
+          for i in $(seq 1 20); do
+            ONLINE_DOWN="$(curl -fsSL -H "Authorization: Bearer $TOKEN" "$CONTROL_URL/v1/networks/${NET_ID}/nodes" | jq -r '.nodes[0].online')"
+            [ "$ONLINE_DOWN" = "false" ] && break
+            sleep 0.5
+          done
+          echo "Control plane online (down): $ONLINE_DOWN"
+          test "$ONLINE_DOWN" = "false"
+
+          echo "E2E PASSED on ${OS_TAG}!"
+
+      - name: Run privileged E2E lifecycle test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $RunId = "$($env:GITHUB_RUN_ID)-win-$PID"
+          $CfgDir = Join-Path $PWD "e2e-cfg"
+          New-Item -ItemType Directory -Force -Path $CfgDir | Out-Null
+          $Cli = Join-Path $PWD "client/target/debug/wirebeam.exe"
+          $Daemon = Join-Path $PWD "client/target/debug/wirebeam-daemon.exe"
+          $LogOut = Join-Path $PWD "e2e-daemon.out.log"
+          $LogErr = Join-Path $PWD "e2e-daemon.err.log"
+
+          $env:WIREBEAM_CONFIG_DIR = $CfgDir
+
+          # 1. Create isolated dev account, network, and pre-approved setup key
+          $Login = Invoke-RestMethod -Method Post -Uri "$($env:CONTROL_URL)/v1/auth/dev-login" `
+            -ContentType "application/json" `
+            -Body (@{ email = "e2e-$RunId@wirebeam.dev" } | ConvertTo-Json)
+          $Headers = @{ Authorization = "Bearer $($Login.token)" }
+
+          $Net = Invoke-RestMethod -Method Post -Uri "$($env:CONTROL_URL)/v1/networks" `
+            -Headers $Headers -ContentType "application/json" `
+            -Body (@{ name = "e2e-windows" } | ConvertTo-Json)
+          $NetId = $Net.network.id
+
+          $KeyResp = Invoke-RestMethod -Method Post -Uri "$($env:CONTROL_URL)/v1/networks/$NetId/auth-keys" `
+            -Headers $Headers -ContentType "application/json" `
+            -Body (@{ label = "e2e"; ephemeral = $false; pre_approved = $true } | ConvertTo-Json)
+          $JoinKey = $KeyResp.join_token
+
+          # 2. Start daemon with Wintun privileges (GitHub windows-latest runs as Administrator)
+          $Proc = Start-Process -FilePath $Daemon -WorkingDirectory (Split-Path $Daemon) `
+            -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -PassThru
+          try {
+            Start-Sleep -Seconds 2
+
+            # 3. Join & bring tunnel up
+            $UpOut = & $Cli up --name "e2e-windows" --key $JoinKey
+            Write-Host "Up output: $UpOut"
+            Start-Sleep -Seconds 4
+
+            $Status = (& $Cli status) -join "`n"
+            Write-Host "Status (up): $Status"
+            if ($Status -notmatch '"message":"running"') { throw "Expected daemon status running" }
+            $StatusFirstLine = ($Status -split "`n")[0]
+            $StatusObj = $StatusFirstLine | ConvertFrom-Json
+            $MeshIp = ($StatusObj.state.self_ipv4 -split '/')[0]
+            Write-Host "Allocated mesh IP: $MeshIp"
+            if ($MeshIp -notmatch '^(10\.13\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)') { throw "Expected valid mesh IP in status, got: $MeshIp" }
+
+            # 4. Verify real Wintun adapter came up on the allocated mesh IP
+            $Adapters = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -eq $MeshIp }
+            if (-not $Adapters) {
+              Write-Host "=== daemon.out ==="; Get-Content $LogOut -ErrorAction SilentlyContinue
+              Write-Host "=== daemon.err ==="; Get-Content $LogErr -ErrorAction SilentlyContinue
+              throw "No $MeshIp IPv4 Wintun adapter found!"
+            }
+            Write-Host "Wintun adapter IP: $($Adapters[0].IPAddress)"
+
+            # 5. Verify control plane sees device Online (poll up to 15s for WS handshake)
+            $OnlineUp = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              $NodesUp = Invoke-RestMethod -Headers $Headers -Uri "$($env:CONTROL_URL)/v1/networks/$NetId/nodes"
+              $OnlineUp = [bool]$NodesUp.nodes[0].online
+              if ($OnlineUp) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            Write-Host "Control plane online (up): $OnlineUp"
+            if (-not $OnlineUp) { throw "Expected node online in control plane" }
+
+            # 6. Bring tunnel down & verify instant Offline transition
+            $DownOut = & $Cli down
+            Write-Host "Down output: $DownOut"
+            $StatusDown = (& $Cli status) -join "`n"
+            Write-Host "Status (down): $StatusDown"
+            if ($StatusDown -notmatch '"message":"stopped"') { throw "Expected daemon status stopped" }
+
+            $OnlineDown = $true
+            for ($i = 0; $i -lt 20; $i++) {
+              $NodesDown = Invoke-RestMethod -Headers $Headers -Uri "$($env:CONTROL_URL)/v1/networks/$NetId/nodes"
+              $OnlineDown = [bool]$NodesDown.nodes[0].online
+              if (-not $OnlineDown) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            Write-Host "Control plane online (down): $OnlineDown"
+            if ($OnlineDown) { throw "Expected node offline after down" }
+
+            Write-Host "E2E PASSED on Windows!"
+          } finally {
+            if ($Proc -and -not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue }
+            Write-Host "=== daemon.out ==="; Get-Content $LogOut -ErrorAction SilentlyContinue
+            Write-Host "=== daemon.err ==="; Get-Content $LogErr -ErrorAction SilentlyContinue
+            Remove-Item -Path $CfgDir -Recurse -Force -ErrorAction SilentlyContinue
+          }

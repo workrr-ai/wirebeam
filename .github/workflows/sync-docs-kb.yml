@@ -1,0 +1,36 @@
+name: Sync Docs to Ava KB
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - docs/**
+      - control-plane/public/docs-content.js
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync Markdown Docs to Ava
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Push docs to Ava knowledge base
+        env:
+          AVA_KB_SYNC_SECRET: ${{ secrets.AVA_KB_SYNC_SECRET }}
+        run: |
+          if [ -z "$AVA_KB_SYNC_SECRET" ]; then
+            echo "::notice::AVA_KB_SYNC_SECRET is not set; skipping docs sync."
+            exit 0
+          fi
+          node scripts/sync-docs-to-ava.mjs

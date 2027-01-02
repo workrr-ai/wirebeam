@@ -1,0 +1,335 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*", "dev-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine release channel
+        id: channel
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_name }}" == dev-* ]]; then
+            echo "prefix=dev-" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
+          else
+            echo "prefix=" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Linux ARM64 cross-compiler
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: Build release binaries (Linux / Windows)
+        if: runner.os != 'macOS'
+        working-directory: client
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package Linux tarball
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          P="${{ steps.channel.outputs.prefix }}"
+          tar -czf "dist/${P}wirebeam-${{ matrix.target }}.tar.gz" \
+            -C "client/target/${{ matrix.target }}/release" wirebeam wirebeam-daemon
+          shasum -a 256 "dist/${P}wirebeam-${{ matrix.target }}.tar.gz" > "dist/${P}wirebeam-${{ matrix.target }}.sha256"
+      - name: Build & package macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          WIREBEAM_RELEASE_PUBKEY: ${{ secrets.WIREBEAM_RELEASE_PUBKEY }}
+        run: |
+          mkdir -p dist
+          P="${{ steps.channel.outputs.prefix }}"
+          ARCH="aarch64"
+          if [[ "${{ matrix.target }}" == x86_64-* ]]; then ARCH="x86_64"; fi
+          ARGS=(--arch "$ARCH")
+          if [[ "$P" == "dev-" ]]; then ARGS+=(--dev); fi
+          ./client/macos/build-app.sh "${ARGS[@]}"
+          cp "/tmp/${P}wirebeam-${{ matrix.target }}.tar.gz" dist/
+          cp "/tmp/${P}wirebeam-${{ matrix.target }}.sha256" dist/
+          cp "/tmp/${P}Wirebeam-${{ matrix.target }}.dmg" dist/
+      - name: Package Windows zip with Wintun
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force wintun_tmp | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun_tmp/wintun.zip"
+          Expand-Archive -Path "wintun_tmp/wintun.zip" -DestinationPath "wintun_tmp" -Force
+          $P = "${{ steps.channel.outputs.prefix }}"
+          $ZipName = "${P}wirebeam-${{ matrix.target }}.zip"
+          $ZipPath = "dist/$ZipName"
+          Compress-Archive -Path "client/target/${{ matrix.target }}/release/wirebeam.exe","client/target/${{ matrix.target }}/release/wirebeam-daemon.exe","wintun_tmp/wintun/bin/amd64/wintun.dll" -DestinationPath $ZipPath -Force
+          $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLower()
+          "$Hash  $ZipName" | Set-Content -Path "dist/${P}wirebeam-${{ matrix.target }}.sha256" -NoNewline
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
+          files: dist/*
+      - name: Upload to Cloudflare R2
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          for f in dist/*; do
+            npx --yes wrangler r2 object put "${{ steps.channel.outputs.bucket }}/$(basename "$f")" --file="$f" --remote
+          done
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine release channel
+        id: channel
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_name }}" == dev-* ]]; then
+            echo "prefix=dev-" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
+          else
+            echo "prefix=" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Build Android JNI libs (arm64-v8a, armeabi-v7a, x86_64)
+        shell: bash
+        run: ./packaging/android/build-android-libs.sh
+      - name: Build Android APKs
+        working-directory: mobile/android
+        shell: bash
+        run: gradle assembleRelease assembleDebug --no-daemon
+      - name: Package Android artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          P="${{ steps.channel.outputs.prefix }}"
+          cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk "dist/${P}Wirebeam-android.apk"
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "dist/${P}Wirebeam-android-debug.apk"
+          sha256sum "dist/${P}Wirebeam-android.apk" > "dist/${P}Wirebeam-android.sha256"
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
+          files: dist/*
+      - name: Upload to Cloudflare R2
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          for f in dist/*; do
+            npx --yes wrangler r2 object put "${{ steps.channel.outputs.bucket }}/$(basename "$f")" --file="$f" --remote
+          done
+
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine release channel
+        id: channel
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_name }}" == dev-* ]]; then
+            echo "prefix=dev-" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
+          else
+            echo "prefix=" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build WirebeamFFI.xcframework
+        shell: bash
+        run: ./packaging/apple/build-xcframework.sh
+      - name: Verify iOS app + PacketTunnelExtension compile
+        shell: bash
+        run: |
+          xcodebuild \
+            -project mobile/ios/Wirebeam.xcodeproj \
+            -scheme Wirebeam \
+            -sdk iphoneos \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Package iOS XCFramework
+        shell: bash
+        run: |
+          mkdir -p dist
+          P="${{ steps.channel.outputs.prefix }}"
+          (cd packaging/apple/build && zip -r -y "$GITHUB_WORKSPACE/dist/${P}WirebeamFFI-ios.xcframework.zip" WirebeamFFI.xcframework)
+          shasum -a 256 "dist/${P}WirebeamFFI-ios.xcframework.zip" > "dist/${P}WirebeamFFI-ios.sha256"
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
+          files: dist/*
+      - name: Upload to Cloudflare R2
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          for f in dist/*; do
+            npx --yes wrangler r2 object put "${{ steps.channel.outputs.bucket }}/$(basename "$f")" --file="$f" --remote
+          done
+
+  publish-manifest:
+    needs: [build, build-android, build-ios]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all desktop targets succeeded
+        shell: bash
+        run: |
+          if [[ "${{ needs.build.result }}" != "success" ]]; then
+            echo "Desktop build matrix result is '${{ needs.build.result }}' (expected 'success'); refusing to publish partial latest.json." >&2
+            exit 1
+          fi
+      - name: Determine release channel
+        id: channel
+        shell: bash
+        run: |
+          REF="${{ github.ref_name }}"
+          if [[ "$REF" == dev-* ]]; then
+            echo "prefix=dev-" >> "$GITHUB_OUTPUT"
+            echo "bucket=dev-wirebeam-releases" >> "$GITHUB_OUTPUT"
+            echo "base_url=https://dev.wirebeam.io/releases" >> "$GITHUB_OUTPUT"
+            echo "version=${REF#dev-}" >> "$GITHUB_OUTPUT"
+          else
+            echo "prefix=" >> "$GITHUB_OUTPUT"
+            echo "bucket=wirebeam-releases" >> "$GITHUB_OUTPUT"
+            echo "base_url=https://wirebeam.io/releases" >> "$GITHUB_OUTPUT"
+            echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate and upload latest.json to R2
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          P="${{ steps.channel.outputs.prefix }}"
+          BUCKET="${{ steps.channel.outputs.bucket }}"
+          BASE_URL="${{ steps.channel.outputs.base_url }}"
+          VERSION="${{ steps.channel.outputs.version }}"
+          BUILD="${GITHUB_SHA:0:7}"
+          PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          mkdir -p sha_tmp
+
+          TARGETS=(
+            "x86_64-unknown-linux-gnu:tar.gz"
+            "aarch64-unknown-linux-gnu:tar.gz"
+            "aarch64-apple-darwin:tar.gz"
+            "x86_64-apple-darwin:tar.gz"
+            "x86_64-pc-windows-msvc:zip"
+          )
+
+          TARGETS_JSON="{}"
+          COUNT=0
+          for entry in "${TARGETS[@]}"; do
+            TARGET="${entry%%:*}"
+            EXT="${entry##*:}"
+            SHA_FILE="${P}wirebeam-${TARGET}.sha256"
+            ARCHIVE_FILE="${P}wirebeam-${TARGET}.${EXT}"
+            if npx --yes wrangler r2 object get "${BUCKET}/${SHA_FILE}" --file="sha_tmp/${SHA_FILE}" --remote; then
+              HASH="$(awk '{print tolower($1)}' "sha_tmp/${SHA_FILE}")"
+              if [[ "$HASH" =~ ^[0-9a-f]{64}$ ]]; then
+                SIG=""
+                if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
+                  SIG="$(MSG="${VERSION}:${BUILD}:${TARGET}:${HASH}" node -e '
+                    const crypto = require("crypto");
+                    const key = crypto.createPrivateKey(process.env.RELEASE_SIGNING_KEY);
+                    process.stdout.write(crypto.sign(null, Buffer.from(process.env.MSG), key).toString("base64"));
+                  ')"
+                fi
+                if [[ -n "$SIG" ]]; then
+                  TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$TARGET" --arg u "${BASE_URL}/${ARCHIVE_FILE}" --arg h "$HASH" --arg s "$SIG" '. + {($t): {url: $u, sha256: $h, sig: $s}}')"
+                else
+                  TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$TARGET" --arg u "${BASE_URL}/${ARCHIVE_FILE}" --arg h "$HASH" '. + {($t): {url: $u, sha256: $h}}')"
+                fi
+                COUNT=$((COUNT + 1))
+              fi
+            else
+              echo "Skipping ${TARGET}: ${SHA_FILE} not found in ${BUCKET}"
+            fi
+          done
+
+          if [[ "$COUNT" -ne "${#TARGETS[@]}" ]]; then
+            echo "Expected all ${#TARGETS[@]} desktop release targets in ${BUCKET}, found ${COUNT}; aborting manifest publish." >&2
+            exit 1
+          fi
+
+          # Add optional mobile artifacts (Android APK & iOS XCFramework) when present in R2.
+          for mentry in "android:${P}Wirebeam-android.sha256:${P}Wirebeam-android.apk" "ios:${P}WirebeamFFI-ios.sha256:${P}WirebeamFFI-ios.xcframework.zip"; do
+            MKEY="${mentry%%:*}"
+            REST="${mentry#*:}"
+            MSHA="${REST%%:*}"
+            MARCH="${REST#*:}"
+            if npx --yes wrangler r2 object get "${BUCKET}/${MSHA}" --file="sha_tmp/${MSHA}" --remote; then
+              MHASH="$(awk '{print tolower($1)}' "sha_tmp/${MSHA}")"
+              if [[ "$MHASH" =~ ^[0-9a-f]{64}$ ]]; then
+                TARGETS_JSON="$(echo "$TARGETS_JSON" | jq --arg t "$MKEY" --arg u "${BASE_URL}/${MARCH}" --arg h "$MHASH" '. + {($t): {url: $u, sha256: $h}}')"
+              fi
+            fi
+          done
+
+          jq -n \
+            --arg version "$VERSION" \
+            --arg build "$BUILD" \
+            --arg published_at "$PUBLISHED_AT" \
+            --argjson force_after_hours 24 \
+            --argjson targets "$TARGETS_JSON" \
+            '{version: $version, build: $build, published_at: $published_at, force_after_hours: $force_after_hours, targets: $targets}' \
+            > latest.json
+          cat latest.json
+          npx --yes wrangler r2 object put "${BUCKET}/latest.json" --file=latest.json --content-type=application/json --remote

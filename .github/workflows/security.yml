@@ -1,0 +1,45 @@
+name: Security Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  control-and-admin-plane:
+    name: Control Plane Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: control-plane/package-lock.json
+      - name: Install & test control-plane
+        working-directory: control-plane
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Audit npm dependencies
+        run: (cd control-plane && npm audit --audit-level=high) || true
+
+  rust-client:
+    name: Rust Client Security Tests & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust workspace tests
+        working-directory: client
+        run: cargo test --workspace
+      - name: Run cargo-audit (if available)
+        uses: rustsec/audit-check@v2
+        continue-on-error: true
+        with:
+          working-directory: client

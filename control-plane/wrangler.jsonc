@@ -1,0 +1,169 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "wirebeam-control-plane",
+  "account_id": "567f3196420ce625839042b03f9fd706",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    { "pattern": "wirebeam.io", "custom_domain": true },
+    { "pattern": "www.wirebeam.io", "custom_domain": true },
+    { "pattern": "app.wirebeam.io", "custom_domain": true },
+    { "pattern": "api.wirebeam.io", "custom_domain": true },
+    { "pattern": "*.wirebeam.app/*", "zone_name": "wirebeam.app" },
+    { "pattern": "*.wirebeam.dev/*", "zone_name": "wirebeam.dev" }
+  ],
+  "assets": {
+    "directory": "public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v1/*", "/pro/*", "/health", "/auth/*", "/agents/*", "/releases/*", "/.well-known/openid-configuration", "/.well-known/jwks.json", "/oauth/*"]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wirebeam",
+      "database_id": "69c28512-4d24-4923-aae1-98af25edc467",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "RELEASES",
+      "bucket_name": "wirebeam-releases"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NETWORK_DO",
+        "class_name": "NetworkDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["NetworkDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["TroubleshooterAgent"]
+    },
+    {
+      "tag": "v3",
+      "deleted_classes": ["TroubleshooterAgent"]
+    }
+  ],
+  "services": [
+    {
+      "binding": "CLOUD_PRO",
+      "service": "wirebeam-cloud"
+    }
+  ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "ANALYTICS",
+      "dataset": "wirebeam_metrics"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 8 * * *"]
+  },
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_sender_addresses": ["login@wirebeam.io", "support@wirebeam.io"]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "AUTH_LIMITER",
+      "namespace_id": "2001",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production",
+    "PUBLIC_BASE_URL": "https://app.wirebeam.io",
+    "DNS_ROOT_DOMAIN": "wirebeam.io",
+    "TUNNEL_BASE_DOMAIN": "wirebeam.app",
+    "TUNNEL_BASE_DOMAINS": "wirebeam.app,wirebeam.dev",
+    "ALLOW_DEV_AUTH": "false"
+  },
+  "env": {
+    "dev": {
+      "name": "dev-wirebeam-control-plane",
+      "routes": [
+        { "pattern": "dev.wirebeam.io", "custom_domain": true }
+      ],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "dev-wirebeam",
+          "database_id": "2e8e604f-0c71-4124-8a5c-c1ef57d3436f",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "RELEASES",
+          "bucket_name": "dev-wirebeam-releases"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "NETWORK_DO",
+            "class_name": "NetworkDO"
+          }
+        ]
+      },
+      "services": [
+        {
+          "binding": "CLOUD_PRO",
+          "service": "dev-wirebeam-cloud"
+        }
+      ],
+      "analytics_engine_datasets": [
+        {
+          "binding": "ANALYTICS",
+          "dataset": "dev_wirebeam_metrics"
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "AUTH_LIMITER",
+          "namespace_id": "2002",
+          "simple": { "limit": 20, "period": 60 }
+        }
+      ],
+      "vars": {
+        "APP_ENV": "development",
+        "PUBLIC_BASE_URL": "https://dev.wirebeam.io",
+        "DNS_ROOT_DOMAIN": "dev.wirebeam.io",
+        "TUNNEL_BASE_DOMAIN": "wirebeam.dev",
+        "TUNNEL_BASE_DOMAINS": "wirebeam.app,wirebeam.dev",
+        "ALLOW_DEV_AUTH": "true"
+      }
+    }
+  }
+  // Secrets (set via `wrangler secret put <NAME>`):
+  // - JWT_SECRET (set)
+  // - TURN_KEY_ID (Phase 2 — Cloudflare Realtime TURN)
+  // - TURN_API_TOKEN (Phase 2 — Cloudflare Realtime TURN)
+  // - TURNSTILE_SECRET_KEY (optional — magic link bot protection)
+  // Hosted Pro secrets (STRIPE_*, BYOC_ENCRYPTION_KEY, ADMIN_BOOTSTRAP_SECRET) live exclusively on `wirebeam-cloud`.
+}

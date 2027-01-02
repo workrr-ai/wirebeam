@@ -1,0 +1,1 @@
+ALTER TABLE auth_keys ADD COLUMN is_exit_node INTEGER NOT NULL DEFAULT 0;

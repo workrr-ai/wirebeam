@@ -1,0 +1,15 @@
+#cloud-config
+# Wirebeam BYO-Cloud Static Egress Node (Linux)
+# Works on Hetzner Cloud, DigitalOcean, Vultr, Linode, Oracle Cloud Free Tier, etc.
+# Replace <WIREBEAM_JOIN_TOKEN> with a single-use exit-node Setup Key from the
+# Wirebeam dashboard -> Static Egress tab.
+
+write_files:
+  - path: /etc/sysctl.d/99-wirebeam-egress.conf
+    permissions: "0644"
+    content: |
+      net.ipv4.ip_forward = 1
+
+runcmd:
+  - sysctl --system
+  - curl -fsSL https://wirebeam.io/exit.sh | sh -s -- <WIREBEAM_JOIN_TOKEN>

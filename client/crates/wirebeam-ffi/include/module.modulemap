@@ -1,0 +1,4 @@
+module WirebeamFFI {
+    header "wirebeam_ffi.h"
+    export *
+}

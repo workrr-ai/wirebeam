@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Wirebeam.Wirebeam
+PackageVersion: 0.2.13
+PackageLocale: en-US
+Publisher: Wirebeam
+PublisherUrl: https://wirebeam.io
+PublisherSupportUrl: https://wirebeam.io/docs
+PackageName: Wirebeam
+PackageUrl: https://wirebeam.io
+License: MIT
+LicenseUrl: https://github.com/workrr-ai/wirebeam/blob/main/LICENSE
+ShortDescription: Zero-bloat WireGuard mesh VPN powered by Cloudflare.
+Description: Connect your machines over encrypted peer-to-peer WireGuard tunnels with private DNS, access rules, and automatic relay fallback.
+Moniker: wirebeam
+Tags:
+  - vpn
+  - wireguard
+  - mesh
+  - networking
+  - zero-trust
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: wirebeam.exe
+        PortableCommandAlias: wirebeam
+    InstallerUrl: https://wirebeam.io/releases/wirebeam-x86_64-pc-windows-msvc.zip
+    # NOTE: Update InstallerSha256 from the v0.2.13 wirebeam-x86_64-pc-windows-msvc.sha256 release artifact before submitting to winget-pkgs.
+    InstallerSha256: 63D52A23372A3D0D003079E70B133814D850945CAF5CA6FCDB8213C3CED7AB2C
+ManifestType: singleton
+ManifestVersion: 1.6.0
