@@ -631,6 +631,7 @@
           </label>
           <button type="submit" id="auth-send-btn" class="btn primary full">Send sign-in link</button>
         </form>
+        <p class="legal-auth-note">By signing in, you agree to our <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and acknowledge our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</p>
         <form id="auth-verify-form" class="stack hidden">
           <label>
             <span>6-digit code from your email</span>
@@ -1288,6 +1289,9 @@
             <button type="button" class="settings-tab-btn" data-settings-tab="display" role="tab" aria-selected="false">
               Display &amp; Timezone
             </button>
+            <button type="button" class="settings-tab-btn" data-settings-tab="privacy" role="tab" aria-selected="false">
+              Privacy &amp; Data
+            </button>
           </div>
 
           <!-- Sub-tab: Cloudflare Account -->
@@ -1453,6 +1457,45 @@
                 <button type="button" id="settings-rerun-wizard-btn" class="btn sm">Re-run Setup Wizard</button>
               </div>
             </form>
+          </div>
+
+          <!-- Sub-tab: Privacy & Data (GDPR) -->
+          <div id="settings-panel-privacy" class="card settings-panel-card hidden" role="tabpanel">
+            <div class="card-head">
+              <div>
+                <h3>Privacy &amp; Data</h3>
+                <p class="card-desc">Download a portable copy of your personal data or permanently erase your Wirebeam account (GDPR Art. 15, 17 &amp; 20).</p>
+              </div>
+              <span class="badge ok">Self-service</span>
+            </div>
+
+            <div class="stack" style="gap:18px;">
+              <div class="stack" style="gap:8px;">
+                <h4 style="margin:0;font-size:0.98rem;">Export Your Data</h4>
+                <p class="caption muted" style="margin:0;">Downloads a JSON file containing your account profile, subscription status, network memberships, tunnels you created, and recent audit event references.</p>
+                <div class="row wrap gap">
+                  <button type="button" id="settings-privacy-export-btn" class="btn sm">Download My Data (JSON)</button>
+                </div>
+                <div id="settings-privacy-export-status" class="caption hidden"></div>
+              </div>
+
+              <div class="legal-danger-zone stack" style="gap:10px;">
+                <h4 style="margin:0;font-size:0.98rem;color:var(--danger-ink);">Delete Your Account</h4>
+                <p class="caption muted" style="margin:0;">Permanently removes your user account, registered devices across all networks, tunnels bound to your devices, and setup keys you created. Your references in existing audit logs are anonymized. You must delete or transfer any networks you own before deleting your account.</p>
+                <label>
+                  <span class="caption">Type <code>DELETE</code> to confirm permanent erasure</span>
+                  <input id="settings-privacy-delete-confirm" type="text" placeholder="Type DELETE to confirm" autocomplete="off" spellcheck="false" style="max-width:260px;" />
+                </label>
+                <div class="row wrap gap">
+                  <button type="button" id="settings-privacy-delete-btn" class="btn danger sm" disabled>Delete My Account</button>
+                </div>
+                <div id="settings-privacy-delete-status" class="caption hidden"></div>
+              </div>
+
+              <p class="caption muted" style="margin:0;">
+                Review our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms" target="_blank" rel="noopener">Terms of Service</a>, or contact <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a> for privacy requests or a Data Processing Addendum (DPA).
+              </p>
+            </div>
           </div>
         </section>
 

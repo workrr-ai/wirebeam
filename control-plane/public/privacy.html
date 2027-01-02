@@ -5,29 +5,283 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Privacy Policy — Wirebeam</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <header class="site-nav">
       <div class="nav-inner">
         <a href="/" class="brand"><img src="/favicon.svg" alt="" width="26" height="26" /><span>Wirebeam</span></a>
-        <a href="/" class="btn beam sm">Back to Wirebeam</a>
+        <nav class="nav-links"><a href="/docs">Docs</a><a href="/security">Security</a><a href="/#pricing">Pricing</a></nav>
+        <a href="https://app.wirebeam.io" class="btn primary sm">Open Console</a>
       </div>
     </header>
-    <main class="section" style="max-width:820px;padding-top:48px;">
+    <main class="section" style="max-width:860px;padding-top:48px;">
       <span class="eyebrow">Legal</span>
       <h1 class="hero-title" style="font-size:2.2rem;text-align:left;">Privacy Policy</h1>
-      <p class="muted">Last updated: December 24, 2026</p>
-      <div class="glass-card stack top-gap">
-        <h3>What We Collect</h3>
-        <p class="muted">We store account emails, network metadata, device public keys, mesh IPs, endpoint candidates, access rules, connection event metadata, billing status (via Stripe), and monthly TURN byte usage for quota enforcement.</p>
-        <h3>What We Never Collect</h3>
-        <p class="muted">We never receive, store, or inspect WireGuard private keys or decrypted VPN traffic payloads.</p>
-        <h3>Infrastructure &amp; Subprocessors</h3>
-        <p class="muted">Wirebeam runs on the Cloudflare Developer Platform (Workers, D1, Durable Objects, Realtime TURN, AI Gateway) and uses Stripe for payment processing.</p>
-        <h3>Contact &amp; Deletion</h3>
-        <p class="muted">Email <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a> to request account export or deletion.</p>
+      <p class="muted" style="margin-top:6px;">Last updated: January 2, 2027 &middot; Effective for Wirebeam Cloud operated by <strong>Workrr LLC</strong> (United States)</p>
+
+      <div class="card stack legal-doc" style="margin-top:24px;padding:28px;">
+        <div class="legal-callout">
+          <p><strong>Privacy at a glance:</strong> Wirebeam uses <strong>no advertising cookies, no cross-site tracking, and no browser fingerprinting</strong>. We use cookie-free, aggregate Cloudflare analytics (Cloudflare Web Analytics and Workers Analytics Engine) without storing IP addresses. WireGuard private keys never leave your devices, and peer-to-peer VPN traffic is end-to-end encrypted. Because we only use strictly necessary cookies and local storage for authentication and preferences, no cookie consent banner is required.</p>
+        </div>
+
+        <h2>1. Scope &amp; Data Controller</h2>
+        <p>This Privacy Policy describes how <strong>Workrr LLC</strong>, a United States limited liability company (&ldquo;Workrr,&rdquo; &ldquo;we,&rdquo; &ldquo;us,&rdquo; or &ldquo;our&rdquo;), collects, uses, stores, and protects personal data when you visit or use <code>wirebeam.io</code>, <code>app.wirebeam.io</code>, <code>*.wirebeam.app</code>, <code>*.wirebeam.dev</code>, and the Wirebeam Cloud coordination, relay, tunnel, and optional AI services (collectively, &ldquo;Wirebeam Cloud&rdquo;).</p>
+        <p>For GDPR and UK GDPR purposes, Workrr LLC is the <strong>Data Controller</strong> for personal data processed to operate Wirebeam Cloud. You can reach our privacy contact at <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a>.</p>
+        <p><strong>Self-Hosted Deployments:</strong> The open-source MIT core of Wirebeam can be self-hosted on your own Cloudflare account. Workrr LLC does not receive data from, or act as a controller or processor for, independently self-hosted deployments. If you use a self-hosted instance, the organization operating that instance is responsible for its privacy practices.</p>
+
+        <h2>2. Zero-Knowledge Architecture (What We Never Collect)</h2>
+        <p>Wirebeam is engineered to minimize the personal data accessible to our servers. We never receive, store, or inspect:</p>
+        <ul>
+          <li><strong>WireGuard / Curve25519 private keys</strong> — generated and stored strictly on your devices (<code>0600</code> files on desktop CLI/daemon; Apple Keychain on iOS).</li>
+          <li><strong>Decrypted VPN traffic payloads</strong> — direct peer-to-peer traffic and TURN-relayed fallback traffic carry only opaque WireGuard ciphertext.</li>
+          <li><strong>Private BeamDNS queries</strong> — resolved locally by the Wirebeam daemon on your device.</li>
+          <li><strong>Plaintext payment card numbers</strong> — collected and processed directly by Stripe, Inc.</li>
+        </ul>
+
+        <h2>3. Personal Data We Collect</h2>
+        <ul>
+          <li><strong>Account &amp; Identity Data:</strong> Email address, optional username, display name, display timezone, onboarding goal selections, account creation/update timestamps, and (if your organization enables Fleet/Enterprise OIDC SSO) identity provider subject identifier and configured claims.</li>
+          <li><strong>Network, Device &amp; Routing Metadata:</strong> Network names, private mesh CIDRs, BeamDNS suffixes, device public keys, hostnames, assigned mesh IP addresses, network endpoint candidates and observed public IPs (required for NAT traversal and peer discovery), OS/client versions, tags, access control rules, static egress route configurations, HTTPS tunnel settings (slugs, labels, custom domains, access mode), and setup/enrollment key metadata.</li>
+          <li><strong>Security, Audit &amp; Usage Telemetry:</strong> Monthly TURN relay and HTTPS tunnel byte counters for quota enforcement, audit log events (action, timestamp, target type/ID, outcome, actor IP address, and User-Agent), and authentication/rate-limit records.</li>
+          <li><strong>Billing &amp; AI Credit Wallet Data:</strong> Subscription tier, Stripe customer and subscription IDs, invoice status, and Wirebeam AI prepaid credit ledger entries (balances, token/audio usage counts, and costs).</li>
+          <li><strong>Optional Wirebeam AI Inputs:</strong> Only if you explicitly opt in to Wirebeam AI on Hosted Pro or Fleet Ops and send requests to <code>http://ai.&lt;network&gt;.wirebeam.io/v1</code>, your prompts and audio are authenticated via your device JWT and forwarded through Cloudflare Workers AI and Cloudflare AI Gateway to fulfill your request. These inputs are <strong>not</strong> used by Wirebeam or Cloudflare Workers AI to train foundation models.</li>
+          <li><strong>Aggregate Website &amp; Product Analytics:</strong> Page paths, referring domains, country-level region, device type, Core Web Vitals, optional campaign tags (<code>utm_source</code> / <code>ref</code>), and aggregate sign-up/activation counts measured via cookie-free Cloudflare Web Analytics and Workers Analytics Engine &mdash; collected without cookies, browser storage, fingerprinting, or IP address storage.</li>
+          <li><strong>Support &amp; Correspondence:</strong> Messages and metadata you send to <a href="mailto:support@wirebeam.io">support@wirebeam.io</a>, <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a>, <a href="mailto:security@wirebeam.io">security@wirebeam.io</a>, or <a href="mailto:enterprise@wirebeam.io">enterprise@wirebeam.io</a>, or share if you choose to click &ldquo;Ask Ava.&rdquo;</li>
+        </ul>
+
+        <h2>4. Legal Bases for Processing (GDPR Art. 6)</h2>
+        <div class="legal-table-wrap">
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>Processing Activity</th>
+                <th>Purpose</th>
+                <th>Legal Basis (GDPR)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Account &amp; authentication</td>
+                <td>Passwordless magic-link / 6-digit code sign-in, session management, OIDC SSO, and team invites.</td>
+                <td>Contract &mdash; Art. 6(1)(b)</td>
+              </tr>
+              <tr>
+                <td>Mesh coordination, relay &amp; tunnels</td>
+                <td>Peer discovery, NAT traversal, BeamDNS map distribution, TURN relay quota enforcement, and HTTPS tunnel routing.</td>
+                <td>Contract &mdash; Art. 6(1)(b)</td>
+              </tr>
+              <tr>
+                <td>Security, audit logs &amp; abuse prevention</td>
+                <td>Preventing unauthorized access, DDoS/spam, SSRF, quota abuse, and investigating security incidents.</td>
+                <td>Legitimate interests &mdash; Art. 6(1)(f)</td>
+              </tr>
+              <tr>
+                <td>Billing &amp; tax compliance</td>
+                <td>Processing subscriptions, prepaid AI credits, invoicing, fraud prevention, and statutory recordkeeping.</td>
+                <td>Contract &mdash; Art. 6(1)(b) &amp; Legal obligation &mdash; Art. 6(1)(c)</td>
+              </tr>
+              <tr>
+                <td>Optional Wirebeam AI</td>
+                <td>Routing opt-in inference requests to Cloudflare Workers AI / AI Gateway under your tag spend caps.</td>
+                <td>Consent &amp; request to perform opt-in service &mdash; Art. 6(1)(a) &amp; (b)</td>
+              </tr>
+              <tr>
+                <td>Aggregate website &amp; product analytics</td>
+                <td>Understanding traffic, Core Web Vitals, and sign-up funnel health without cookies or cross-site tracking.</td>
+                <td>Legitimate interests &mdash; Art. 6(1)(f)</td>
+              </tr>
+              <tr>
+                <td>Support &amp; privacy requests</td>
+                <td>Responding to inquiries, security reports, and data subject rights requests.</td>
+                <td>Legitimate interests &mdash; Art. 6(1)(f) &amp; Legal obligation &mdash; Art. 6(1)(c)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>5. Cookies &amp; Local Storage (Strictly Necessary Only)</h2>
+        <p>Under the EU ePrivacy Directive (Art. 5(3)) and UK PECR, consent banners are not required for cookies and browser storage that are strictly necessary to provide a service explicitly requested by the user. Wirebeam sets <strong>no</strong> advertising, marketing, fingerprinting, or analytics cookies. Our aggregate analytics tools (<strong>Cloudflare Web Analytics</strong> and <strong>Workers Analytics Engine</strong>) do <strong>not</strong> set cookies or use <code>localStorage</code> / <code>sessionStorage</code>, and we load <strong>no</strong> third-party support widget scripts automatically on page visit.</p>
+        <div class="legal-table-wrap">
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Purpose</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>wb_session</code></td>
+                <td>Cookie (HttpOnly, Secure, SameSite=Lax)</td>
+                <td>Keeps you signed in to the Wirebeam Console and authenticates API requests.</td>
+                <td>Session / cleared on logout</td>
+              </tr>
+              <tr>
+                <td><code>__Host-wb_tunnel</code></td>
+                <td>Cookie (HttpOnly, Secure, SameSite=Lax)</td>
+                <td>Authenticates authorized network members accessing a private HTTPS tunnel; stripped before reaching the upstream app.</td>
+                <td>12 hours</td>
+              </tr>
+              <tr>
+                <td><code>wb_theme</code></td>
+                <td>localStorage</td>
+                <td>Remembers your chosen light or dark color theme.</td>
+                <td>Persistent until cleared</td>
+              </tr>
+              <tr>
+                <td><code>wb_timezone</code></td>
+                <td>localStorage</td>
+                <td>Remembers your preferred display timezone for timestamps.</td>
+                <td>Persistent until cleared</td>
+              </tr>
+              <tr>
+                <td><code>wb_network_id</code></td>
+                <td>localStorage</td>
+                <td>Remembers the last active mesh network you selected in the console.</td>
+                <td>Persistent until cleared</td>
+              </tr>
+              <tr>
+                <td><code>wb_hide_checklist_&lt;id&gt;</code></td>
+                <td>localStorage</td>
+                <td>Remembers if you dismissed the setup checklist for a network.</td>
+                <td>Persistent until cleared</td>
+              </tr>
+              <tr>
+                <td><code>wb_next</code></td>
+                <td>sessionStorage</td>
+                <td>Temporarily preserves a safe in-app redirect path during sign-in.</td>
+                <td>Current tab / cleared after redirect</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>If you click a referral link containing <code>?ref=...</code>, the code may be passed in the URL when navigating to the console sign-in page, but it is <strong>not</strong> stored in cookies, <code>localStorage</code>, or <code>sessionStorage</code>.</p>
+
+        <h2>6. Subprocessors &amp; Third Parties</h2>
+        <p>We do not sell personal data. We share limited personal data only with the subprocessors needed to deliver Wirebeam Cloud, each bound by confidentiality and data-processing obligations:</p>
+        <div class="legal-table-wrap">
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>Subprocessor</th>
+                <th>Role &amp; Services</th>
+                <th>Data Processed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Cloudflare, Inc.</strong> (United States / Global Edge)</td>
+                <td>Hosting &amp; edge platform (Workers, D1 database, Durable Objects, Realtime TURN relay, Email Sending, TLS/DNS, Cloudflare Web Analytics, Workers Analytics Engine, and optional Workers AI / AI Gateway).</td>
+                <td>Account metadata, network/device routing metadata, audit logs, encrypted relay ciphertext, aggregate cookie-free analytics, transactional sign-in/alert emails, and opt-in AI prompts.</td>
+              </tr>
+              <tr>
+                <td><strong>Stripe, Inc.</strong> (United States / Global)</td>
+                <td>Payment processing, subscription billing, tax/invoicing, and prepaid AI credit purchases.</td>
+                <td>Billing email, payment method details (handled directly by Stripe), subscription tier, and invoice history.</td>
+              </tr>
+              <tr>
+                <td><strong>Workrr Agents</strong> (<code>agents.workrr.ai</code>, Workrr LLC)</td>
+                <td>Optional support assistant. <strong>Not loaded on page visit</strong> &mdash; contacted only if you click an &ldquo;Ask Ava&rdquo; link.</td>
+                <td>Support question and contact details you voluntarily submit after navigating to the assistant.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Customer-Configured Integrations:</strong> If you enable alert webhooks (e.g., Slack, Discord, or a custom HTTPS endpoint), org-enforced OIDC SSO (e.g., Google Workspace, Microsoft Entra ID, Okta), or Bring-Your-Own Cloudflare (BYOC) credentials, data flows directly to those third-party services under your own agreements with them. BYOC API tokens are encrypted at rest with AES-256-GCM + AAD (<code>BYOC_ENCRYPTION_KEY</code>).</p>
+
+        <h2>7. International Data Transfers</h2>
+        <p>Workrr LLC is based in the United States, and our infrastructure provider (Cloudflare) operates a global edge network. When personal data originating from the European Economic Area (EEA), Switzerland, or the United Kingdom is transferred outside those regions, transfers are safeguarded through appropriate mechanisms such as the <strong>EU Standard Contractual Clauses (SCCs)</strong>, the <strong>UK International Data Transfer Addendum</strong>, and participation in the <strong>EU-U.S. Data Privacy Framework (DPF)</strong> (and UK/Swiss extensions) where applicable by our subprocessors.</p>
+        <p>Business and Enterprise customers who require a signed <strong>Data Processing Addendum (DPA)</strong> may request one at <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a>.</p>
+
+        <h2>8. Data Retention</h2>
+        <p>We retain personal data only as long as necessary to provide Wirebeam Cloud, meet legal obligations, and resolve disputes. Automated cleanup jobs enforce the following schedule:</p>
+        <div class="legal-table-wrap">
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>Data Category</th>
+                <th>Retention Period</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Account &amp; active network configuration</td>
+                <td>While your account remains active; erased upon account deletion (owned networks must be deleted or transferred first).</td>
+              </tr>
+              <tr>
+                <td>Magic-link tokens &amp; 6-digit login codes</td>
+                <td>Expire after <strong>15 minutes</strong>; purged automatically within <strong>24 hours</strong>.</td>
+              </tr>
+              <tr>
+                <td>Private tunnel auth cookie (<code>__Host-wb_tunnel</code>)</td>
+                <td><strong>12 hours</strong>.</td>
+              </tr>
+              <tr>
+                <td>Audit logs &amp; TURN byte usage reports</td>
+                <td><strong>30 days</strong> on Hosted Free; <strong>90 days</strong> on Hosted Pro, Fleet Ops, and Enterprise.</td>
+              </tr>
+              <tr>
+                <td>Wirebeam AI hourly usage rollups</td>
+                <td><strong>190 days</strong> (aggregated metering records, not prompt contents).</td>
+              </tr>
+              <tr>
+                <td>Anomaly digests &amp; Stripe webhook dedup records</td>
+                <td><strong>90 days</strong>.</td>
+              </tr>
+              <tr>
+                <td>Expired invites, setup keys &amp; OIDC codes/tokens</td>
+                <td>Automatically pruned upon expiration (revoked OIDC tokens within <strong>7 days</strong>).</td>
+              </tr>
+              <tr>
+                <td>Billing &amp; invoice records (Stripe)</td>
+                <td>Retained as required by applicable tax and accounting laws (typically up to <strong>7 years</strong>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>When you delete your account, your user record, devices across all networks, tunnels bound to those devices, and setup keys you created are permanently removed, and your actor reference (user ID, IP address, and User-Agent) in existing audit logs is anonymized. A minimal, non-identifying deletion audit event is recorded with a truncated SHA-256 hash.</p>
+
+        <h2>9. Your Privacy Rights</h2>
+        <p>Depending on your location (including under the GDPR, UK GDPR, and U.S. state privacy laws such as the CCPA/CPRA), you may have the right to:</p>
+        <ul>
+          <li><strong>Access &amp; Portability (Art. 15 &amp; 20):</strong> Request a copy of your personal data in a structured, machine-readable JSON format.</li>
+          <li><strong>Rectification (Art. 16):</strong> Update inaccurate account or preference details in the console or by contacting us.</li>
+          <li><strong>Erasure (Art. 17):</strong> Permanently delete your account and personal data.</li>
+          <li><strong>Restriction &amp; Objection (Art. 18 &amp; 21):</strong> Object to or ask us to restrict certain processing based on legitimate interests.</li>
+          <li><strong>Withdraw Consent (Art. 7(3)):</strong> Disable opt-in features (such as Wirebeam AI or alert webhooks) at any time without affecting prior lawful processing.</li>
+          <li><strong>Complain to a Supervisory Authority:</strong> Lodge a complaint with your local EU Data Protection Authority or the UK Information Commissioner&rsquo;s Office (ICO).</li>
+        </ul>
+        <p><strong>Self-Service Controls:</strong> Signed-in users can immediately export their data or permanently delete their account directly in the Wirebeam Console under <strong>Settings &rarr; Privacy &amp; Data</strong>. You may also email <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a> for any privacy request. We respond within <strong>30 days</strong> (or shorter where required by law) and do not discriminate against you for exercising your rights.</p>
+        <p><strong>California / U.S. State Notice:</strong> Workrr LLC does not &ldquo;sell&rdquo; or &ldquo;share&rdquo; personal information (as defined under the CCPA/CPRA) for cross-context behavioral advertising and does not use sensitive personal information for inferring characteristics.</p>
+
+        <h2>10. Security</h2>
+        <p>We apply technical and organizational safeguards including TLS in transit, AES-256-GCM encryption for stored BYOC credentials, HttpOnly/Secure/SameSite cookies, CSRF protections, strict Content Security Policy headers, Ed25519-signed client auto-updates, and immediate device/session revocation on team offboarding. Learn more on our <a href="/security">Security Architecture</a> page.</p>
+
+        <h2>11. Children&rsquo;s Privacy</h2>
+        <p>Wirebeam is not directed to individuals under <strong>16 years of age</strong> (or the higher age of digital consent required in your jurisdiction). We do not knowingly collect personal data from children. If you believe a child has provided us personal data, please contact <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a> so we can promptly delete it.</p>
+
+        <h2>12. Changes to This Policy</h2>
+        <p>We may update this Privacy Policy periodically to reflect product, security, or legal changes. We will post the revised version on this page with an updated &ldquo;Last updated&rdquo; date and, for material changes affecting account holders, provide notice via email or the console prior to the change taking effect.</p>
+
+        <h2>13. Contact</h2>
+        <p>For privacy questions, data subject requests, or DPA inquiries, please contact:</p>
+        <p><strong>Workrr LLC</strong> (United States)<br />Privacy Contact: <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a><br />Security Reports: <a href="mailto:security@wirebeam.io">security@wirebeam.io</a></p>
       </div>
     </main>
+    <footer class="site-footer">
+      <div class="nav-inner">
+        <span class="muted">Wirebeam &middot; Operated by Workrr LLC &middot; <a href="mailto:privacy@wirebeam.io">privacy@wirebeam.io</a></span>
+        <div class="row gap">
+          <a href="/docs" class="muted">Docs</a>
+          <a href="/security" class="muted">Security</a>
+          <a href="/privacy" class="muted">Privacy</a>
+          <a href="/terms" class="muted">Terms</a>
+        </div>
+      </div>
+    </footer>
   </body>
 </html>

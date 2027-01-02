@@ -38,19 +38,35 @@ const HOSTED_WIREBEAM_HOSTS = new Set(["wirebeam.io", "www.wirebeam.io", "app.wi
 function initHostedWorkrrAgent() {
   if (!HOSTED_WIREBEAM_HOSTS.has(location.hostname)) return;
   document.querySelectorAll("[data-hosted-ava]").forEach((el) => el.classList.remove("hidden"));
-  if (!document.querySelector('script[data-site="wirebeam"][src*="agents.workrr.ai/embed.js"]')) {
-    const script = document.createElement("script");
-    script.src = "https://agents.workrr.ai/embed.js";
-    script.dataset.site = "wirebeam";
-    script.async = true;
-    script.onerror = () => {
-      // Keep the direct anchor href usable if embed.js fails to load.
-      script.remove();
-    };
-    document.head.appendChild(script);
+}
+
+function sendHostedPageview() {
+  if (!HOSTED_WIREBEAM_HOSTS.has(location.hostname)) return;
+  try {
+    const params = new URLSearchParams(location.search);
+    const payload = JSON.stringify({
+      path: location.pathname || "/docs",
+      referrer: document.referrer || "",
+      utm_source: params.get("utm_source") || "",
+      ref: params.get("ref") || "",
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/v1/telemetry/pageview", new Blob([payload], { type: "application/json" }));
+    } else {
+      fetch("/v1/telemetry/pageview", {
+        method: "POST",
+        keepalive: true,
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-fatal analytics beacon.
   }
 }
 
 window.addEventListener("hashchange", handleHash);
 handleHash();
 initHostedWorkrrAgent();
+sendHostedPageview();

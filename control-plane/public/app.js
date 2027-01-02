@@ -208,16 +208,31 @@ const IS_HOSTED_WIREBEAM = IS_APP_HOST || IS_MARKETING_HOST;
 function initHostedWorkrrAgent() {
   if (!IS_HOSTED_WIREBEAM) return;
   document.querySelectorAll("[data-hosted-ava]").forEach((el) => el.classList.remove("hidden"));
-  if (!document.querySelector('script[data-site="wirebeam"][src*="agents.workrr.ai/embed.js"]')) {
-    const script = document.createElement("script");
-    script.src = "https://agents.workrr.ai/embed.js";
-    script.dataset.site = "wirebeam";
-    script.async = true;
-    script.onerror = () => {
-      // Keep the direct anchor href usable if embed.js fails to load.
-      script.remove();
-    };
-    document.head.appendChild(script);
+}
+
+function sendHostedPageview() {
+  if (!IS_HOSTED_WIREBEAM) return;
+  try {
+    const params = new URLSearchParams(location.search);
+    const payload = JSON.stringify({
+      path: location.pathname || "/",
+      referrer: document.referrer || "",
+      utm_source: params.get("utm_source") || "",
+      ref: params.get("ref") || "",
+    });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/v1/telemetry/pageview", new Blob([payload], { type: "application/json" }));
+    } else {
+      fetch("/v1/telemetry/pageview", {
+        method: "POST",
+        keepalive: true,
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-fatal analytics beacon.
   }
 }
 
@@ -1102,22 +1117,16 @@ function resetAuthModal() {
   $("#auth-desc").textContent = "We'll email you a one-click sign-in link and 6-digit code. No password needed.";
 }
 
-// Capture referral attribution (?ref=...) and forward it when launching the app console.
+// Forward referral attribution (?ref=...) via URL only without persisting in browser storage.
 const WB_REF_RE = /^[a-zA-Z0-9_-]{1,48}$/;
 function getStoredRef() {
   try {
     const paramRef = new URLSearchParams(location.search).get("ref")?.trim() || "";
-    if (WB_REF_RE.test(paramRef)) {
-      sessionStorage.setItem("wb_ref", paramRef);
-      return paramRef;
-    }
-    const saved = sessionStorage.getItem("wb_ref") || "";
-    return WB_REF_RE.test(saved) ? saved : "";
+    return WB_REF_RE.test(paramRef) ? paramRef : "";
   } catch {
     return "";
   }
 }
-getStoredRef();
 
 $$("[data-open-auth]").forEach((btn) =>
   btn.addEventListener("click", () => {
@@ -2626,6 +2635,7 @@ function initTheme() {
 
 initTheme();
 initHostedWorkrrAgent();
+sendHostedPageview();
 bootstrap();
 
 // ---- Settings Tab (Cloudflare Integration + Alerts) ----
@@ -2633,7 +2643,14 @@ bootstrap();
 let lastSettingsAlerts = null;
 
 function switchSettingsSubTab(subtab) {
-  const target = subtab === "cloudflare" ? "cloudflare" : subtab === "display" ? "display" : "alerts";
+  const target =
+    subtab === "cloudflare"
+      ? "cloudflare"
+      : subtab === "display"
+        ? "display"
+        : subtab === "privacy"
+          ? "privacy"
+          : "alerts";
   $$(".settings-tab-btn[data-settings-tab]").forEach((btn) => {
     const active = btn.dataset.settingsTab === target;
     btn.classList.toggle("active", active);
@@ -2642,6 +2659,7 @@ function switchSettingsSubTab(subtab) {
   $("#settings-panel-cloudflare")?.classList.toggle("hidden", target !== "cloudflare");
   $("#settings-panel-alerts")?.classList.toggle("hidden", target !== "alerts");
   $("#settings-panel-display")?.classList.toggle("hidden", target !== "display");
+  $("#settings-panel-privacy")?.classList.toggle("hidden", target !== "privacy");
 }
 
 $$(".settings-tab-btn[data-settings-tab]").forEach((btn) => {
@@ -2810,6 +2828,71 @@ $("#settings-tz-form")?.addEventListener("submit", async (e) => {
     showToast(err.message || "Failed to save timezone");
   } finally {
     if (btn) btn.disabled = false;
+  }
+});
+
+// ---- Settings: Privacy & Data (GDPR Export & Account Deletion) ----
+
+$("#settings-privacy-export-btn")?.addEventListener("click", async () => {
+  const btn = $("#settings-privacy-export-btn");
+  const statusEl = $("#settings-privacy-export-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.classList.add("hidden");
+  try {
+    const data = await api("/v1/me/export");
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `wirebeam-data-export-${dateStamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setInlineResult(statusEl, true, "Your data export has been downloaded.");
+    showToast("Data export downloaded");
+  } catch (err) {
+    const msg = err.message || "Failed to export data";
+    setInlineResult(statusEl, false, msg);
+    showToast(msg);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$("#settings-privacy-delete-confirm")?.addEventListener("input", (e) => {
+  const btn = $("#settings-privacy-delete-btn");
+  if (btn) btn.disabled = e.target.value.trim() !== "DELETE";
+});
+
+$("#settings-privacy-delete-btn")?.addEventListener("click", async () => {
+  const input = $("#settings-privacy-delete-confirm");
+  const btn = $("#settings-privacy-delete-btn");
+  const statusEl = $("#settings-privacy-delete-status");
+  if (!input || input.value.trim() !== "DELETE") return;
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.classList.add("hidden");
+  try {
+    await api("/v1/me", { method: "DELETE" });
+    disconnectNetworkStream();
+    state.authenticated = false;
+    state.user = null;
+    state.networks = [];
+    state.activeNetworkId = "";
+    resetNetworkScopedState();
+    try {
+      localStorage.removeItem("wb_network_id");
+      localStorage.removeItem("wb_token");
+    } catch {}
+    showToast("Your account has been permanently deleted.");
+    location.href = IS_APP_HOST ? "https://wirebeam.io" : "/";
+  } catch (err) {
+    const msg = err.message || "Failed to delete account";
+    setInlineResult(statusEl, false, msg);
+    showToast(msg);
+    if (btn) btn.disabled = input.value.trim() !== "DELETE";
   }
 });
 

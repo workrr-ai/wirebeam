@@ -8,6 +8,14 @@ import {
   validateAlertWebhookUrl,
 } from "./alerts";
 import {
+  extractCountry,
+  extractHost,
+  recordAnalyticsEvent,
+  sanitizePath,
+  sanitizeReferrerHost,
+  sanitizeToken,
+} from "./analytics";
+import {
   AccountSuspendedError,
   CsrfOriginError,
   USERNAME_REGEX,
@@ -326,11 +334,9 @@ app.use("*", async (c, next) => {
     isHosted = false;
   }
   const scriptSrc = isHosted
-    ? "script-src 'self' https://challenges.cloudflare.com https://agents.workrr.ai"
+    ? "script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com"
     : "script-src 'self' https://challenges.cloudflare.com";
-  const frameSrc = isHosted
-    ? "frame-src https://challenges.cloudflare.com https://agents.workrr.ai"
-    : "frame-src https://challenges.cloudflare.com";
+  const frameSrc = "frame-src https://challenges.cloudflare.com";
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   if (!c.res.headers.has("Referrer-Policy")) {
@@ -890,6 +896,37 @@ app.get("/ready", async (c) => {
   }
 });
 
+// ---- Zero-Cookie Aggregate Telemetry (Workers Analytics Engine) ----
+
+app.post("/v1/telemetry/pageview", async (c) => {
+  setNoStore(c);
+  const body = (await c.req.json().catch(() => null)) as {
+    path?: unknown;
+    referrer?: unknown;
+    utm_source?: unknown;
+    ref?: unknown;
+  } | null;
+  const host = extractHost(c.req.url);
+  const path = sanitizePath(typeof body?.path === "string" ? body.path : "/");
+  const rawRef = typeof body?.referrer === "string" && body.referrer
+    ? body.referrer
+    : c.req.header("referer");
+  const referrerHost = sanitizeReferrerHost(rawRef);
+  const utmSource = sanitizeToken(typeof body?.utm_source === "string" ? body.utm_source : "");
+  const refCode = sanitizeToken(typeof body?.ref === "string" ? body.ref : "");
+  recordAnalyticsEvent(c.env, {
+    event: "web.pageview",
+    host,
+    path,
+    country: extractCountry(c.req.raw),
+    referrerHost,
+    utmSource,
+    refCode,
+    indexKey: path,
+  });
+  return c.body(null, 204);
+});
+
 // ---- Auth ----
 
 app.post("/v1/auth/dev-login", async (c) => {
@@ -996,6 +1033,13 @@ app.post("/v1/auth/magic-link", async (c) => {
     action: "auth.magic_link_requested",
     metadata: { email_sent: emailRes.sent },
   });
+  recordAnalyticsEvent(c.env, {
+    event: "funnel.auth_start",
+    host: extractHost(c.req.url),
+    path: "/v1/auth/magic-link",
+    country: extractCountry(c.req.raw),
+    indexKey: "funnel.auth_start",
+  });
 
   return c.json({
     ok: true,
@@ -1064,6 +1108,13 @@ app.post("/v1/auth/verify", async (c) => {
     target_type: "user",
     target_id: user.user_id,
     metadata: { method: "token" in parsed.data ? "link" : "code" },
+  });
+  recordAnalyticsEvent(c.env, {
+    event: "funnel.auth_verified",
+    host: extractHost(c.req.url),
+    path: "/v1/auth/verify",
+    country: extractCountry(c.req.raw),
+    indexKey: "funnel.auth_verified",
   });
   return c.json({
     token,
@@ -1517,6 +1568,13 @@ app.post("/v1/networks", async (c) => {
     target_type: "network",
     target_id: networkId,
     metadata: { name: parsed.data.name, dns_suffix: dnsSuffix, cidr_prefix: cidrPrefix },
+  });
+  recordAnalyticsEvent(c.env, {
+    event: "funnel.network_created",
+    host: extractHost(c.req.url),
+    path: "/v1/networks",
+    country: extractCountry(c.req.raw),
+    indexKey: "funnel.network_created",
   });
   return c.json({ network }, 201);
 });
