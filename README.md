@@ -70,6 +70,23 @@ Tailscale is built for large enterprises. Wirebeam is built for developers, home
 | **Setup friction** | **1-command join & direct P2P** | Multi-step enterprise console |
 | **Best fit** | Developers, homelabs & small teams | Large orgs with enterprise compliance |
 
+### 1-Click Migrate from Tailscale (AI Prompt or Script)
+
+Wirebeam defaults to `10.13.0.0/16` and runs cleanly alongside Tailscale (`100.64.0.0/10`) for zero-downtime cutover.
+
+- **AI Agent Prompt** (Claude Code, Codex, or Antigravity):
+  ```text
+  Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.
+  ```
+- **Zero-Dependency Script** (Node 18+, dry-run by default):
+  ```sh
+  curl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs
+  node migrate-tailscale.mjs --dry-run
+  node migrate-tailscale.mjs --apply --out-keys ./wirebeam-migration-keys.txt
+  ```
+
+See **[`docs/AGENT-MIGRATE-TAILSCALE.md`](docs/AGENT-MIGRATE-TAILSCALE.md)** for full safety rules, Tailscale → Wirebeam mapping, HuJSON ACL translation, and rollback steps.
+
 ---
 
 ## 60-Second Visual Quick Start
@@ -421,8 +438,8 @@ wirebeam/
 │   ├── ios/                   # Native SwiftUI app + NetworkExtension PacketTunnelProvider (not yet distributed)
 │   └── android/               # Native Kotlin Jetpack Compose app + VpnService (not yet distributed)
 ├── packaging/                 # install.sh, install.ps1, systemd, launchd, Homebrew, winget, Dockerfile, mobile
-├── scripts/                   # self-host.sh, e2e-mesh.sh & sync-docs-to-ava.mjs (Ava AI KB sync)
-├── docs/                      # Installation, Self-Hosting, AGENT-SELF-HOST, Compiling, Wirebeam AI, Tunnels, SSO Apps, Settings/Alerts, Fleet & Enterprise, Static Egress, Mobile & Security guides
+├── scripts/                   # self-host.sh, migrate-from-tailscale.mjs, e2e-mesh.sh & sync-docs-to-ava.mjs (Ava AI KB sync)
+├── docs/                      # Installation, Self-Hosting, AGENT-SELF-HOST, AGENT-MIGRATE-TAILSCALE, Compiling, Wirebeam AI, Tunnels, SSO Apps, Settings/Alerts, Fleet & Enterprise, Static Egress, Mobile & Security guides
 └── .github/workflows/         # Multi-OS CI, E2E mesh, security checks, signed releases & Ava KB sync
 ```
 

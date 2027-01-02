@@ -123,6 +123,27 @@
         <div class="term-ok">&#10003; <span class="term-cyan">https://preview-myteam.wirebeam.app</span></div>
       </div>
 
+      <div class="card" style="margin-bottom:28px;">
+        <div class="row between" style="flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px;">
+          <div>
+            <strong style="font-size:1.1rem;">1-Click Migrate from Tailscale</strong>
+            <p class="muted" style="margin:4px 0 0;">Runs a read-only dry-run first, translates HuJSON ACLs, invites users, and mints tag-grouped setup keys—zero downtime.</p>
+          </div>
+          <div class="row gap" style="flex-wrap:wrap;">
+            <a href="/migrate-tailscale.md" target="_blank" rel="noopener" class="btn sm">Agent Runbook</a>
+            <a href="/docs#migrate-tailscale" class="btn sm">Migration Docs</a>
+          </div>
+        </div>
+        <div class="dark-code-card" style="margin:0;">
+          <div class="term-comment"># Option A: Paste into Claude Code, Codex, or Antigravity</div>
+          <div>Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.</div>
+          <div class="term-spacer"></div>
+          <div class="term-comment"># Option B: Zero-dependency Node 18+ script (dry-run by default)</div>
+          <div><span class="term-prompt">$</span> curl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs</div>
+          <div><span class="term-prompt">$</span> node migrate-tailscale.mjs --dry-run</div>
+        </div>
+      </div>
+
       <div class="card row between" style="flex-wrap:wrap;gap:16px;align-items:center;">
         <div>
           <strong style="font-size:1.05rem;">Ready to drop the per-seat VPN tax?</strong>

@@ -63,6 +63,45 @@ export const DOCS_SECTIONS = [
     `,
   },
   {
+    id: "migrate-tailscale",
+    anchor: "migrate-tailscale",
+    category: "getting-started",
+    title: "1-Click Migrate from Tailscale (AI Prompt or Script)",
+    summary: "Move devices, MagicDNS, team invites, HuJSON ACLs, exit nodes, subnet routes, and Serve/Funnel configs from Tailscale with zero downtime.",
+    keywords: "tailscale migrate migration transfer move switch hujson acl script ai prompt claude codex antigravity magicdns funnel serve subnet route exit node",
+    cta: { label: "Open Access Rules", tab: "rules" },
+    render: ({ dnsSuffix }) => `
+      <p class="muted">Wirebeam defaults to <code>10.13.0.0/16</code> while Tailscale uses <code>100.64.0.0/10</code>, so both meshes run side-by-side while you cut over device by device with zero SSH lockout.</p>
+
+      <h4>Option A: 1-Click AI Agent Prompt (Recommended)</h4>
+      <p class="caption">Paste into <strong>Claude Code</strong>, <strong>Codex</strong>, or <strong>Antigravity</strong>:</p>
+      ${codeBlock(`Read https://wirebeam.io/migrate-tailscale.md and migrate my Tailscale network to Wirebeam safely with a dry-run preview before applying any changes.`)}
+      <p class="caption">The runbook (<a href="/migrate-tailscale.md" target="_blank" rel="noopener" class="docs-link">/migrate-tailscale.md</a>) enforces read-only discovery first, flags any non-1:1 ACL features (<code>ssh</code>, <code>grants</code>, <code>group:*</code>), waits for your confirmation, and keeps Tailscale connected until every host is verified.</p>
+
+      <h4>Option B: Zero-Dependency Migration Script (Node 18+)</h4>
+      ${codeBlock(`# 1. Download the MIT migration script\ncurl -fsSL https://wirebeam.io/migrate-tailscale.mjs -o migrate-tailscale.mjs\n\n# 2. Read-only dry-run (uses TAILSCALE_API_KEY and/or local tailscale CLI)\nnode migrate-tailscale.mjs --dry-run\n\n# 3. Apply to Wirebeam Cloud (or pass --control-plane <URL> for self-hosted)\nnode migrate-tailscale.mjs --apply --out-keys ./wirebeam-migration-keys.txt`)}
+
+      <h4>What Gets Mapped</h4>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Tailscale</th><th>Wirebeam (MIT Core API)</th></tr></thead>
+          <tbody>
+            <tr><td>Tailnet</td><td><code>POST /v1/networks</code></td></tr>
+            <tr><td>MagicDNS</td><td>BeamDNS (<code>PATCH /v1/networks/:id/dns</code>, <code>&lt;host&gt;.${esc(dnsSuffix)}</code>)</td></tr>
+            <tr><td>Users</td><td>Team invites (<code>POST /v1/networks/:id/invites</code>)</td></tr>
+            <tr><td>HuJSON ACLs</td><td>Visual rules + Default-Deny (<code>rules/apply-batch</code> + <code>policy</code>)</td></tr>
+            <tr><td>Exit nodes &amp; subnet routes</td><td><code>exit.sh</code> + Scoped CIDR <code>egress-routes</code></td></tr>
+            <tr><td>Serve / Funnel</td><td><code>wirebeam share &lt;port&gt;</code> (private default; <code>--public</code> for Funnel)</td></tr>
+            <tr><td>Auth keys</td><td>Pre-approved <code>wb_join_...</code> Setup Keys grouped by tag set</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="docs-callout tip">
+        <strong>Zero-Downtime Cutover:</strong> Never run <code>tailscale down</code> until <code>wirebeam status</code> and <code>wirebeam ping &lt;peer&gt;</code> succeed on each device. Delete your <code>0600</code> keys file once all hosts have joined.
+      </div>
+    `,
+  },
+  {
     id: "installation",
     anchor: "installation",
     category: "installation",

@@ -87,6 +87,7 @@ if (dryRun) {
     hasSettingsAlertsDocs: /Alerts & Notifications/i.test(body) && /tunnel\.dns_drift/i.test(body),
     hasMultiNetworkDocs: /wirebeam connect/i.test(body),
     hasAgentSelfHostDocs: /AGENT-SELF-HOST\.md/i.test(body),
+    hasTailscaleMigrateDocs: /AGENT-MIGRATE-TAILSCALE\.md/i.test(body) && /migrate-tailscale\.mjs/i.test(body),
     hasFleetDocs: /Fleet Ops/i.test(body) && /\$99\/mo/i.test(body),
     hasTagPickerDoc: /Tag Picker/i.test(body),
     hasAskAvaDoc: /Ask Ava/i.test(body),
