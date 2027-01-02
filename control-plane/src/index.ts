@@ -272,13 +272,26 @@ app.onError((err, c) => {
   return c.json({ error: "Internal server error." }, 500);
 });
 
+const HOSTED_WIREBEAM_HOSTS = new Set(["wirebeam.io", "www.wirebeam.io", "app.wirebeam.io", "dev.wirebeam.io"]);
+
 // Security headers & request correlation ID across all Worker responses
 app.use("*", async (c, next) => {
   const requestId = c.req.header("cf-ray") ?? crypto.randomUUID();
   c.set("requestId", requestId);
   await next();
   c.header("X-Request-Id", requestId);
-  const scriptSrc = "script-src 'self' https://challenges.cloudflare.com";
+  let isHosted = false;
+  try {
+    isHosted = HOSTED_WIREBEAM_HOSTS.has(new URL(c.req.url).hostname.toLowerCase());
+  } catch {
+    isHosted = false;
+  }
+  const scriptSrc = isHosted
+    ? "script-src 'self' https://challenges.cloudflare.com https://agents.workrr.ai"
+    : "script-src 'self' https://challenges.cloudflare.com";
+  const frameSrc = isHosted
+    ? "frame-src https://challenges.cloudflare.com https://agents.workrr.ai"
+    : "frame-src https://challenges.cloudflare.com";
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -289,7 +302,7 @@ app.use("*", async (c, next) => {
     : "connect-src 'self' wss: https:";
   c.header(
     "Content-Security-Policy",
-    `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; ${connectSrc}; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'`,
+    `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; ${connectSrc}; ${frameSrc}; frame-ancestors 'none'; base-uri 'self'`,
   );
 });
 

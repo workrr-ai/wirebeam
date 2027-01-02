@@ -205,8 +205,14 @@ const IS_HOSTED_WIREBEAM = IS_APP_HOST || IS_MARKETING_HOST;
 
 function initHostedWorkrrAgent() {
   if (!IS_HOSTED_WIREBEAM) return;
-  // Reveal direct-link Ask Ava triggers without injecting unpinned third-party JS (no CORS/SRI on embed.js).
   document.querySelectorAll("[data-hosted-ava]").forEach((el) => el.classList.remove("hidden"));
+  if (!document.querySelector('script[data-site="wirebeam"][src*="agents.workrr.ai/embed.js"]')) {
+    const script = document.createElement("script");
+    script.src = "https://agents.workrr.ai/embed.js";
+    script.dataset.site = "wirebeam";
+    script.async = true;
+    document.head.appendChild(script);
+  }
 }
 
 function showLanding() {
@@ -326,7 +332,7 @@ async function bootstrap() {
     state.timezone = me.user?.timezone || "local";
     state.onboardingCompleted = Boolean(me.user?.onboarding_completed);
     state.onboardingGoals = Array.isArray(me.user?.onboarding_goals) ? me.user.onboarding_goals : [];
-    state.subscriptionTier = me.subscription?.tier === "paid" ? "paid" : "free";
+    state.subscriptionTier = me.subscription?.tier || "free";
     localStorage.setItem("wb_timezone", state.timezone);
     state.edition = me.edition || "hosted";
     state.features = me.features || { billing: state.edition === "hosted", ai_rules: false, unlimited_devices: state.edition === "selfhosted" };
@@ -339,9 +345,10 @@ async function bootstrap() {
       $("#plan-badge").textContent = "Self-Hosted";
       $("#plan-badge").className = "badge ok";
     } else {
-      const tier = me.subscription?.tier === "paid" ? "Pro" : "Free";
-      $("#plan-badge").textContent = tier;
-      $("#plan-badge").className = tier === "Pro" ? "badge accent" : "badge";
+      const tierLabels = { free: "Free", paid: "Pro", fleet: "Fleet", enterprise: "Enterprise" };
+      const label = tierLabels[state.subscriptionTier] || "Free";
+      $("#plan-badge").textContent = label;
+      $("#plan-badge").className = label === "Free" ? "badge" : "badge accent";
     }
 
     const nets = await api("/v1/networks");
@@ -357,7 +364,7 @@ async function bootstrap() {
     renderNetworkSelect();
     showDashboard();
     connectNetworkStream(state.activeNetworkId);
-    const isProView = view === "billing" || view === "reports" || view === "ai" || view === "apps";
+    const isProView = view === "billing" || view === "reports" || view === "ai" || view === "apps" || view === "fleet";
     if (isProView && state.features.billing) {
       state.pendingProTab = view;
     }
@@ -2624,7 +2631,7 @@ function sanitizeWizSlug(raw) {
 }
 
 function wizTotalSteps() {
-  return state.features.billing && state.subscriptionTier !== "paid" ? 4 : 3;
+  return state.features.billing && state.subscriptionTier === "free" ? 4 : 3;
 }
 
 function stopWizardPolling() {
